@@ -43,9 +43,11 @@ var (
 	}
 )
 
-// ParseAndValidate decodes a raw SDUI JSONB document, applies defaults and automatic
-// YIQ contrast computation (--brand-on-primary), and validates all blocks strictly.
-func ParseAndValidate(raw []byte) (PageSchema, error) {
+// Parse decodes a raw SDUI JSONB document into a PageSchema without applying
+// default values or running semantic validation. Callers that need to merge
+// store-level defaults before validation should call Parse, merge defaults,
+// and then call Validate.
+func Parse(raw []byte) (PageSchema, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return PageSchema{}, fmt.Errorf("%w: empty payload", ErrInvalidSchema)
@@ -60,7 +62,16 @@ func ParseAndValidate(raw []byte) (PageSchema, error) {
 	if err := dec.Decode(&schema); err != nil {
 		return PageSchema{}, fmt.Errorf("%w: %v", ErrInvalidSchema, err)
 	}
+	return schema, nil
+}
 
+// ParseAndValidate decodes a raw SDUI JSONB document, applies defaults and automatic
+// YIQ contrast computation (--brand-on-primary), and validates all blocks strictly.
+func ParseAndValidate(raw []byte) (PageSchema, error) {
+	schema, err := Parse(raw)
+	if err != nil {
+		return PageSchema{}, err
+	}
 	if err := Validate(&schema); err != nil {
 		return PageSchema{}, err
 	}

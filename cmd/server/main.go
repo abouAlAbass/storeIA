@@ -165,11 +165,23 @@ func run(parentCtx context.Context) error {
 		return fmt.Errorf("initialize cloudflare r2 signer: %w", r2Err)
 	}
 
+	var cfPurger api.PageCachePurger
+	if purger, cfErr := storage.NewCloudflarePurger(storage.CloudflarePurgerConfig{
+		APIToken: cfg.Cloudflare.APIToken,
+		ZoneID:   cfg.Cloudflare.ZoneID,
+	}); cfErr == nil {
+		cfPurger = purger
+	} else if !errors.Is(cfErr, storage.ErrCloudflareNotConfigured) {
+		return fmt.Errorf("initialize cloudflare cache purger: %w", cfErr)
+	}
+
 	dashboardAPIHandler := api.NewDashboardHandler(api.DashboardHandlerConfig{
-		Store:    api.NewPGXDashboardStore(pool, secretCipher),
-		R2Signer: r2Signer,
-		Cookie:   cookieCfg,
-		Logger:   logger,
+		Store:       api.NewPGXDashboardStore(pool, secretCipher),
+		R2Signer:    r2Signer,
+		CachePurger: cfPurger,
+		BaseDomain:  cfg.Server.BaseDomain,
+		Cookie:      cookieCfg,
+		Logger:      logger,
 	})
 
 	var chargilyClient *integrations.ChargilyClient

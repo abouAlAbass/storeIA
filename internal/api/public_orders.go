@@ -370,31 +370,6 @@ func (s *PGXPublicOrderStore) CreatePublicOrder(
 			return fmt.Errorf("insert order: %w", err)
 		}
 
-		// Enqueue outbox event for asynchronous downstream integrations (Meta CAPI, TikTok, Telegram, Yalidine).
-		outboxPayload, err := json.Marshal(map[string]any{
-			"order_id":          created.ID,
-			"order_number":      created.OrderNumber,
-			"store_id":          in.StoreID,
-			"total_dzd":         in.TotalDZD,
-			"currency":          storeCtx.Currency,
-			"tracking_event_id": in.TrackingEventID,
-			"phone_sha256_meta": HashPhoneForMetaCAPI(in.CustomerPhone),
-			"phone_sha256_tt":   HashPhoneForTikTokEvents(in.CustomerPhone),
-			"risk_score":        in.RiskScore,
-		})
-		if err != nil {
-			return fmt.Errorf("marshal outbox payload: %w", err)
-		}
-
-		idempotencyKey := "order.created:" + created.ID
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO outbox_events (tenant_id, aggregate_type, aggregate_id, event_type, idempotency_key, payload)
-			VALUES ($1, 'order', $2, 'order.created', $3, $4)
-			ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
-		`, in.TenantID, created.ID, idempotencyKey, outboxPayload); err != nil {
-			return fmt.Errorf("enqueue order.created outbox event: %w", err)
-		}
-
 		// Enqueue Purchase tracking event atomically in the same SQL transaction for Meta CAPI & TikTok Events API.
 		purchasePayload, err := json.Marshal(buildPurchaseTrackingPayload(in, created, storeCtx))
 		if err != nil {
@@ -621,14 +596,31 @@ func (h *PublicOrdersHandler) HandleCreateOrder(w http.ResponseWriter, r *http.R
 
 	eventID := strings.TrimSpace(req.EventID)
 	if !isCanonicalUUID(eventID) {
-		eventID = newRandomUUIDv4()
+		var genErr error
+		eventID, genErr = newRandomUUIDv4()
+		if genErr != nil {
+			h.logger.ErrorContext(r.Context(), "failed to generate tracking event id",
+				slog.String("tenant_id", tenant.TenantID),
+				slog.String("error", genErr.Error()),
+			)
+			writeJSONError(w, http.StatusInternalServerError, "failed to create order")
+			return
+		}
 	}
 
 	clientIP := clientIPFromRequest(r)
 	clientIPHash := hashClientIP(clientIP)
 	userAgent := truncateString(strings.TrimSpace(r.UserAgent()), 300)
 	eventSourceURL := truncateString(strings.TrimSpace(r.Referer()), maxBeaconURLLen)
-	orderNumber := generateOrderNumber(now)
+	orderNumber, err := generateOrderNumber(now)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "failed to generate order number",
+			slog.String("tenant_id", tenant.TenantID),
+			slog.String("error", err.Error()),
+		)
+		writeJSONError(w, http.StatusInternalServerError, "failed to create order")
+		return
+	}
 
 	var finalInput CreateOrderInput
 	created, storeCtx, err := h.store.CreatePublicOrder(
@@ -1073,20 +1065,24 @@ func decodePublicOrderRequest(w http.ResponseWriter, r *http.Request) (PublicOrd
 	return req, false, nil
 }
 
-func generateOrderNumber(now time.Time) string {
+func generateOrderNumber(now time.Time) (string, error) {
 	var b [3]byte
-	_, _ = rand.Read(b[:])
-	return fmt.Sprintf("DZ-%s-%s", now.UTC().Format("060102"), strings.ToUpper(hex.EncodeToString(b[:])))
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("generate random order number: %w", err)
+	}
+	return fmt.Sprintf("DZ-%s-%s", now.UTC().Format("060102"), strings.ToUpper(hex.EncodeToString(b[:]))), nil
 }
 
-func newRandomUUIDv4() string {
+func newRandomUUIDv4() (string, error) {
 	var b [16]byte
-	_, _ = rand.Read(b[:])
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("generate random uuid: %w", err)
+	}
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
 		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16],
-	)
+	), nil
 }
 
 func isCanonicalUUID(raw string) bool {

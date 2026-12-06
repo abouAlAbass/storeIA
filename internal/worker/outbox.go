@@ -385,7 +385,14 @@ func (w *OutboxWorker) pollOnce(
 		case <-pollCtx.Done():
 			// Re-queue unclaimed-in-goroutine event for immediate retry on next startup.
 			markCtx, markCancel := context.WithTimeout(inflightCtx, 5*time.Second)
-			_ = w.store.MarkRetry(markCtx, ev.TenantID, ev.ID, w.now().UTC(), "worker shutting down before dispatch")
+			if markErr := w.store.MarkRetry(markCtx, ev.TenantID, ev.ID, w.now().UTC(), "worker shutting down before dispatch"); markErr != nil {
+				w.logger.Error("failed to re-queue outbox event on shutdown",
+					slog.String("event_id", ev.ID),
+					slog.String("tenant_id", ev.TenantID),
+					slog.String("event_type", ev.EventType),
+					slog.String("error", markErr.Error()),
+				)
+			}
 			markCancel()
 			return len(events), pollCtx.Err()
 		}
@@ -414,7 +421,14 @@ func (w *OutboxWorker) processEvent(parentCtx context.Context, ev OutboxEvent) {
 		)
 		markCtx, cancel := context.WithTimeout(parentCtx, 5*time.Second)
 		defer cancel()
-		_ = w.store.MarkDead(markCtx, ev.TenantID, ev.ID, "no handler registered for event_type: "+ev.EventType)
+		if markErr := w.store.MarkDead(markCtx, ev.TenantID, ev.ID, "no handler registered for event_type: "+ev.EventType); markErr != nil {
+			w.logger.Error("failed to mark unhandled outbox event dead",
+				slog.String("event_id", ev.ID),
+				slog.String("tenant_id", ev.TenantID),
+				slog.String("event_type", ev.EventType),
+				slog.String("error", markErr.Error()),
+			)
+		}
 		return
 	}
 

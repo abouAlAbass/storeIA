@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -44,46 +45,58 @@ type DashboardSessionInfo struct {
 
 // DashboardPageRecord is returned by GET/PUT /api/v1/pages/current and POST /publish.
 type DashboardPageRecord struct {
-	ID         string          `json:"id"`
-	Slug       string          `json:"slug"`
-	Title      string          `json:"title"`
-	Status     string          `json:"status"`
-	Version    int             `json:"version"`
-	StoreName  string          `json:"store_name"`
-	LogoURL    string          `json:"logo_url"`
-	SDUISchema sdui.PageSchema `json:"sdui_schema"`
+	ID           string          `json:"id"`
+	Slug         string          `json:"slug"`
+	Title        string          `json:"title"`
+	Status       string          `json:"status"`
+	Version      int             `json:"version"`
+	StoreName    string          `json:"store_name"`
+	Subdomain    string          `json:"subdomain,omitempty"`
+	CustomDomain string          `json:"custom_domain,omitempty"`
+	LogoURL      string          `json:"logo_url"`
+	SDUISchema   sdui.PageSchema `json:"sdui_schema"`
 }
 
 // DashboardStoreIntegrations holds safe non-secret integration flags for the Dashboard.
 type DashboardStoreIntegrations struct {
-	StoreID                string `json:"store_id"`
-	StoreName              string `json:"store_name"`
-	Subdomain              string `json:"subdomain"`
-	LogoURL                string `json:"logo_url"`
-	WhatsAppPhone          string `json:"whatsapp_phone"`
-	MetaPixelID            string `json:"meta_pixel_id"`
-	HasMetaCAPIToken       bool   `json:"has_meta_capi_token"`
-	TikTokPixelID          string `json:"tiktok_pixel_id"`
-	HasTikTokAccessToken   bool   `json:"has_tiktok_access_token"`
-	HasYalidineCredentials bool   `json:"has_yalidine_credentials"`
-	YalidineFromWilayaID   int16  `json:"yalidine_from_wilaya_id"`
-	TelegramChatID         string `json:"telegram_chat_id"`
+	StoreID                string  `json:"store_id"`
+	StoreName              string  `json:"store_name"`
+	Subdomain              string  `json:"subdomain"`
+	LogoURL                string  `json:"logo_url"`
+	WhatsAppPhone          string  `json:"whatsapp_phone"`
+	MetaPixelID            string  `json:"meta_pixel_id"`
+	HasMetaCAPIToken       bool    `json:"has_meta_capi_token"`
+	TikTokPixelID          string  `json:"tiktok_pixel_id"`
+	HasTikTokAccessToken   bool    `json:"has_tiktok_access_token"`
+	AdsCurrency            string  `json:"ads_currency"`
+	AdsFXRateDZD           float64 `json:"ads_fx_rate_dzd"`
+	HasYalidineCredentials bool    `json:"has_yalidine_credentials"`
+	YalidineFromWilayaID   int16   `json:"yalidine_from_wilaya_id"`
+	GSheetsSpreadsheetID   string  `json:"gsheets_spreadsheet_id"`
+	GSheetsSheetName       string  `json:"gsheets_sheet_name"`
+	HasGSheetsAccessToken  bool    `json:"has_gsheets_access_token"`
+	TelegramChatID         string  `json:"telegram_chat_id"`
 }
 
 // UpdateStoreIntegrationsParams carries optional plaintext secrets that will be
 // AES-256-GCM encrypted before writing to PostgreSQL.
 type UpdateStoreIntegrationsParams struct {
-	StoreName            *string `json:"store_name"`
-	LogoURL              *string `json:"logo_url"`
-	WhatsAppPhone        *string `json:"whatsapp_phone"`
-	MetaPixelID          *string `json:"meta_pixel_id"`
-	MetaCAPIToken        *string `json:"meta_capi_token"`
-	TikTokPixelID        *string `json:"tiktok_pixel_id"`
-	TikTokAccessToken    *string `json:"tiktok_access_token"`
-	YalidineAPIID        *string `json:"yalidine_api_id"`
-	YalidineAPIToken     *string `json:"yalidine_api_token"`
-	YalidineFromWilayaID *int16  `json:"yalidine_from_wilaya_id"`
-	TelegramChatID       *string `json:"telegram_chat_id"`
+	StoreName            *string  `json:"store_name"`
+	LogoURL              *string  `json:"logo_url"`
+	WhatsAppPhone        *string  `json:"whatsapp_phone"`
+	MetaPixelID          *string  `json:"meta_pixel_id"`
+	MetaCAPIToken        *string  `json:"meta_capi_token"`
+	TikTokPixelID        *string  `json:"tiktok_pixel_id"`
+	TikTokAccessToken    *string  `json:"tiktok_access_token"`
+	AdsCurrency          *string  `json:"ads_currency"`
+	AdsFXRateDZD         *float64 `json:"ads_fx_rate_dzd"`
+	YalidineAPIID        *string  `json:"yalidine_api_id"`
+	YalidineAPIToken     *string  `json:"yalidine_api_token"`
+	YalidineFromWilayaID *int16   `json:"yalidine_from_wilaya_id"`
+	GSheetsSpreadsheetID *string  `json:"gsheets_spreadsheet_id"`
+	GSheetsSheetName     *string  `json:"gsheets_sheet_name"`
+	GSheetsAccessToken   *string  `json:"gsheets_access_token"`
+	TelegramChatID       *string  `json:"telegram_chat_id"`
 }
 
 // DashboardOrderRecord represents a COD order displayed in the Seller Dashboard.
@@ -146,8 +159,10 @@ func (s *PGXDashboardStore) GetSessionInfo(ctx context.Context, claims middlewar
 	}
 
 	err := db.WithReadOnlyTenantTx(ctx, s.pool, claims.TenantID, func(ctx context.Context, tx pgx.Tx) error {
-		_ = tx.QueryRow(ctx, `SELECT ai_credits_remaining FROM tenants WHERE id = $1`, claims.TenantID).
-			Scan(&info.AICreditsRemaining)
+		if err := tx.QueryRow(ctx, `SELECT ai_credits_remaining FROM tenants WHERE id = $1`, claims.TenantID).
+			Scan(&info.AICreditsRemaining); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("load tenant ai credits: %w", err)
+		}
 
 		err := tx.QueryRow(ctx, `
 			SELECT id::text, name, subdomain
@@ -274,7 +289,7 @@ func (s *PGXDashboardStore) PublishCurrentPage(ctx context.Context, tenantID str
 	var rawSchema []byte
 
 	err := db.WithTenantTx(ctx, s.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
-		var logoURL *string
+		var logoURL, customDomain *string
 		err := tx.QueryRow(ctx, `
 			UPDATE pages p
 			SET status = 'published',
@@ -285,16 +300,22 @@ func (s *PGXDashboardStore) PublishCurrentPage(ctx context.Context, tenantID str
 			  AND st.id = p.store_id
 			  AND st.tenant_id = p.tenant_id
 			  AND p.slug = 'home'
-			RETURNING p.id::text, p.slug, p.title, p.status, p.version, st.name, st.logo_url, p.sdui_schema
+			RETURNING p.id::text, p.slug, p.title, p.status, p.version,
+			          st.name, st.subdomain,
+			          CASE WHEN st.custom_domain_status = 'active' THEN st.custom_domain ELSE NULL END,
+			          st.logo_url, p.sdui_schema
 		`, tenantID).Scan(
 			&rec.ID, &rec.Slug, &rec.Title, &rec.Status, &rec.Version,
-			&rec.StoreName, &logoURL, &rawSchema,
+			&rec.StoreName, &rec.Subdomain, &customDomain, &logoURL, &rawSchema,
 		)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrNotFound
 			}
 			return fmt.Errorf("publish home page: %w", err)
+		}
+		if customDomain != nil {
+			rec.CustomDomain = strings.TrimSpace(*customDomain)
 		}
 		if logoURL != nil {
 			rec.LogoURL = *logoURL
@@ -316,15 +337,18 @@ func (s *PGXDashboardStore) PublishCurrentPage(ctx context.Context, tenantID str
 func (s *PGXDashboardStore) GetStoreIntegrations(ctx context.Context, tenantID string) (DashboardStoreIntegrations, error) {
 	var out DashboardStoreIntegrations
 	err := db.WithReadOnlyTenantTx(ctx, s.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
-		var logoURL, wa, metaPixel, tiktokPixel, tgChat *string
+		var logoURL, wa, metaPixel, tiktokPixel, gsheetsSpreadsheetID, gsheetsSheetName, tgChat *string
 		var fromWilaya *int16
 		err := tx.QueryRow(ctx, `
 			SELECT
 				id::text, name, subdomain, logo_url, whatsapp_phone,
 				meta_pixel_id, (meta_capi_token_enc IS NOT NULL),
 				tiktok_pixel_id, (tiktok_access_token_enc IS NOT NULL),
+				ads_currency, ads_fx_rate_dzd::double precision,
 				(yalidine_api_id_enc IS NOT NULL AND yalidine_api_token_enc IS NOT NULL),
-				yalidine_from_wilaya_id, telegram_chat_id
+				yalidine_from_wilaya_id,
+				gsheets_spreadsheet_id, gsheets_sheet_name, (gsheets_access_token_enc IS NOT NULL),
+				telegram_chat_id
 			FROM stores
 			WHERE tenant_id = $1 AND is_active = TRUE
 			ORDER BY created_at ASC
@@ -333,7 +357,10 @@ func (s *PGXDashboardStore) GetStoreIntegrations(ctx context.Context, tenantID s
 			&out.StoreID, &out.StoreName, &out.Subdomain, &logoURL, &wa,
 			&metaPixel, &out.HasMetaCAPIToken,
 			&tiktokPixel, &out.HasTikTokAccessToken,
-			&out.HasYalidineCredentials, &fromWilaya, &tgChat,
+			&out.AdsCurrency, &out.AdsFXRateDZD,
+			&out.HasYalidineCredentials, &fromWilaya,
+			&gsheetsSpreadsheetID, &gsheetsSheetName, &out.HasGSheetsAccessToken,
+			&tgChat,
 		)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -357,6 +384,14 @@ func (s *PGXDashboardStore) GetStoreIntegrations(ctx context.Context, tenantID s
 			out.YalidineFromWilayaID = *fromWilaya
 		} else {
 			out.YalidineFromWilayaID = 16
+		}
+		if gsheetsSpreadsheetID != nil {
+			out.GSheetsSpreadsheetID = *gsheetsSpreadsheetID
+		}
+		if gsheetsSheetName != nil && strings.TrimSpace(*gsheetsSheetName) != "" {
+			out.GSheetsSheetName = *gsheetsSheetName
+		} else {
+			out.GSheetsSheetName = integrations.DefaultGSheetsSheetName
 		}
 		if tgChat != nil {
 			out.TelegramChatID = *tgChat
@@ -396,6 +431,23 @@ func (s *PGXDashboardStore) UpdateStoreIntegrations(ctx context.Context, tenantI
 	if err != nil {
 		return DashboardStoreIntegrations{}, fmt.Errorf("encrypt yalidine api token: %w", err)
 	}
+	gsheetsTokEnc, err := encryptOpt(crypto.ProviderGoogleSheets, p.GSheetsAccessToken)
+	if err != nil {
+		return DashboardStoreIntegrations{}, fmt.Errorf("encrypt gsheets access token: %w", err)
+	}
+
+	var adsCurrencyArg any
+	if p.AdsCurrency != nil {
+		if c := strings.ToUpper(strings.TrimSpace(*p.AdsCurrency)); c != "" {
+			adsCurrencyArg = c
+		}
+	}
+	var gsheetsSheetNameArg any
+	if p.GSheetsSheetName != nil {
+		if name := strings.TrimSpace(*p.GSheetsSheetName); name != "" {
+			gsheetsSheetNameArg = name
+		}
+	}
 
 	err = db.WithTenantTx(ctx, s.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
 		cmd, err := tx.Exec(ctx, `
@@ -407,10 +459,15 @@ func (s *PGXDashboardStore) UpdateStoreIntegrations(ctx context.Context, tenantI
 			    meta_capi_token_enc = COALESCE($6, meta_capi_token_enc),
 			    tiktok_pixel_id = COALESCE($7, tiktok_pixel_id),
 			    tiktok_access_token_enc = COALESCE($8, tiktok_access_token_enc),
-			    yalidine_api_id_enc = COALESCE($9, yalidine_api_id_enc),
-			    yalidine_api_token_enc = COALESCE($10, yalidine_api_token_enc),
-			    yalidine_from_wilaya_id = COALESCE($11, yalidine_from_wilaya_id),
-			    telegram_chat_id = COALESCE($12, telegram_chat_id)
+			    ads_currency = COALESCE($9, ads_currency),
+			    ads_fx_rate_dzd = COALESCE($10, ads_fx_rate_dzd),
+			    yalidine_api_id_enc = COALESCE($11, yalidine_api_id_enc),
+			    yalidine_api_token_enc = COALESCE($12, yalidine_api_token_enc),
+			    yalidine_from_wilaya_id = COALESCE($13, yalidine_from_wilaya_id),
+			    gsheets_spreadsheet_id = COALESCE($14, gsheets_spreadsheet_id),
+			    gsheets_sheet_name = COALESCE($15, gsheets_sheet_name),
+			    gsheets_access_token_enc = COALESCE($16, gsheets_access_token_enc),
+			    telegram_chat_id = COALESCE($17, telegram_chat_id)
 			WHERE id = (
 				SELECT id FROM stores
 				WHERE tenant_id = $1 AND is_active = TRUE
@@ -426,9 +483,14 @@ func (s *PGXDashboardStore) UpdateStoreIntegrations(ctx context.Context, tenantI
 			metaEnc,
 			trimPtr(p.TikTokPixelID),
 			tiktokEnc,
+			adsCurrencyArg,
+			p.AdsFXRateDZD,
 			yalIDEnc,
 			yalTokEnc,
 			p.YalidineFromWilayaID,
+			trimPtr(p.GSheetsSpreadsheetID),
+			gsheetsSheetNameArg,
+			gsheetsTokEnc,
 			trimPtr(p.TelegramChatID),
 		)
 		if err != nil {
@@ -600,20 +662,29 @@ func scanDashboardOrder(row orderRowScanner) (DashboardOrderRecord, error) {
 	return rec, nil
 }
 
+// PageCachePurger abstracts targeted Cloudflare Edge cache invalidation on page publish.
+type PageCachePurger interface {
+	PurgePageCache(ctx context.Context, target storage.PageCacheTarget) error
+}
+
 // DashboardHandlerConfig configures DashboardHandler.
 type DashboardHandlerConfig struct {
-	Store    DashboardStore
-	R2Signer *storage.R2Signer
-	Cookie   middleware.CookieConfig
-	Logger   *slog.Logger
+	Store       DashboardStore
+	R2Signer    *storage.R2Signer
+	CachePurger PageCachePurger
+	BaseDomain  string
+	Cookie      middleware.CookieConfig
+	Logger      *slog.Logger
 }
 
 // DashboardHandler serves the authenticated Seller Dashboard REST API endpoints.
 type DashboardHandler struct {
-	store    DashboardStore
-	r2Signer *storage.R2Signer
-	cookie   middleware.CookieConfig
-	logger   *slog.Logger
+	store       DashboardStore
+	r2Signer    *storage.R2Signer
+	cachePurger PageCachePurger
+	baseDomain  string
+	cookie      middleware.CookieConfig
+	logger      *slog.Logger
 }
 
 // NewDashboardHandler creates a DashboardHandler.
@@ -623,10 +694,12 @@ func NewDashboardHandler(cfg DashboardHandlerConfig) *DashboardHandler {
 		logger = slog.Default()
 	}
 	return &DashboardHandler{
-		store:    cfg.Store,
-		r2Signer: cfg.R2Signer,
-		cookie:   cfg.Cookie,
-		logger:   logger,
+		store:       cfg.Store,
+		r2Signer:    cfg.R2Signer,
+		cachePurger: cfg.CachePurger,
+		baseDomain:  strings.TrimSpace(cfg.BaseDomain),
+		cookie:      cfg.Cookie,
+		logger:      logger,
 	}
 }
 
@@ -711,7 +784,11 @@ func (h *DashboardHandler) HandlePresignUpload(w http.ResponseWriter, r *http.Re
 	}
 
 	var rnd [12]byte
-	_, _ = rand.Read(rnd[:])
+	if _, err := rand.Read(rnd[:]); err != nil {
+		h.logger.ErrorContext(r.Context(), "generate random upload object key failed", slog.String("error", err.Error()))
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to generate upload key"})
+		return
+	}
 	objectKey := fmt.Sprintf("%s-%s.webp", hex.EncodeToString(rnd[:]), variant)
 
 	presigned, err := h.r2Signer.GeneratePresignedPutURL(storage.PresignPutRequest{
@@ -804,6 +881,25 @@ func (h *DashboardHandler) HandlePublishCurrentPage(w http.ResponseWriter, r *ht
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to publish page"})
 		return
 	}
+	if h.cachePurger != nil {
+		target := storage.PageCacheTarget{
+			Subdomain:    published.Subdomain,
+			BaseDomain:   h.baseDomain,
+			CustomDomain: published.CustomDomain,
+			Slug:         published.Slug,
+		}
+		if len(storage.BuildPageCacheURLs(target)) > 0 {
+			if purgeErr := h.cachePurger.PurgePageCache(r.Context(), target); purgeErr != nil {
+				h.logger.WarnContext(r.Context(), "cloudflare cache purge failed after publish",
+					slog.String("tenant_id", claims.TenantID),
+					slog.String("subdomain", published.Subdomain),
+					slog.String("slug", published.Slug),
+					slog.String("error", purgeErr.Error()),
+				)
+			}
+		}
+	}
+
 	writeJSON(w, http.StatusOK, published)
 }
 
@@ -841,6 +937,21 @@ func (h *DashboardHandler) HandleUpdateStoreIntegrations(w http.ResponseWriter, 
 	if params.YalidineFromWilayaID != nil && (*params.YalidineFromWilayaID < 1 || *params.YalidineFromWilayaID > 58) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "yalidine_from_wilaya_id must be between 1 and 58"})
 		return
+	}
+	if params.AdsCurrency != nil {
+		c := strings.ToUpper(strings.TrimSpace(*params.AdsCurrency))
+		if c != "USD" && c != "EUR" && c != "DZD" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "ads_currency must be 'USD', 'EUR', or 'DZD'"})
+			return
+		}
+		*params.AdsCurrency = c
+	}
+	if params.AdsFXRateDZD != nil {
+		rate := *params.AdsFXRateDZD
+		if math.IsNaN(rate) || math.IsInf(rate, 0) || rate <= 0 || rate >= 1000000 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "ads_fx_rate_dzd must be a positive number"})
+			return
+		}
 	}
 
 	updated, err := h.store.UpdateStoreIntegrations(r.Context(), claims.TenantID, params)

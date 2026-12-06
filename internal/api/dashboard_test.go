@@ -20,13 +20,15 @@ import (
 )
 
 type stubDashboardStore struct {
-	session      DashboardSessionInfo
-	orders       []DashboardOrderRecord
-	updatedID    string
-	updatedStat  string
-	yalidineID   string
-	yalidineErr  error
-	integrations DashboardStoreIntegrations
+	session           DashboardSessionInfo
+	orders            []DashboardOrderRecord
+	updatedID         string
+	updatedStat       string
+	yalidineID        string
+	yalidineErr       error
+	publishedPage     DashboardPageRecord
+	integrations      DashboardStoreIntegrations
+	lastUpdateParams  UpdateStoreIntegrationsParams
 }
 
 func (s *stubDashboardStore) GetSessionInfo(_ context.Context, claims middleware.AuthClaims) (DashboardSessionInfo, error) {
@@ -45,6 +47,9 @@ func (s *stubDashboardStore) SaveCurrentPage(_ context.Context, _, title string,
 }
 
 func (s *stubDashboardStore) PublishCurrentPage(_ context.Context, _ string) (DashboardPageRecord, error) {
+	if s.publishedPage.ID != "" {
+		return s.publishedPage, nil
+	}
 	return DashboardPageRecord{ID: "p1", Slug: "home", Status: "published", Version: 2}, nil
 }
 
@@ -52,8 +57,26 @@ func (s *stubDashboardStore) GetStoreIntegrations(_ context.Context, _ string) (
 	return s.integrations, nil
 }
 
-func (s *stubDashboardStore) UpdateStoreIntegrations(_ context.Context, _ string, _ UpdateStoreIntegrationsParams) (DashboardStoreIntegrations, error) {
-	return s.integrations, nil
+func (s *stubDashboardStore) UpdateStoreIntegrations(_ context.Context, _ string, p UpdateStoreIntegrationsParams) (DashboardStoreIntegrations, error) {
+	s.lastUpdateParams = p
+	out := s.integrations
+	if p.AdsCurrency != nil {
+		out.AdsCurrency = *p.AdsCurrency
+	}
+	if p.AdsFXRateDZD != nil {
+		out.AdsFXRateDZD = *p.AdsFXRateDZD
+	}
+	if p.GSheetsSpreadsheetID != nil {
+		out.GSheetsSpreadsheetID = *p.GSheetsSpreadsheetID
+	}
+	if p.GSheetsSheetName != nil {
+		out.GSheetsSheetName = *p.GSheetsSheetName
+	}
+	if p.GSheetsAccessToken != nil && strings.TrimSpace(*p.GSheetsAccessToken) != "" {
+		out.HasGSheetsAccessToken = true
+	}
+	s.integrations = out
+	return out, nil
 }
 
 func (s *stubDashboardStore) ListOrders(_ context.Context, _, _ string, _ int) ([]DashboardOrderRecord, error) {
@@ -167,6 +190,146 @@ func TestDashboardHandler_PresignOrdersAndYalidine(t *testing.T) {
 		}
 		if store.yalidineID != "ord-1" {
 			t.Errorf("expected yalidine order ord-1, got %q", store.yalidineID)
+		}
+	})
+}
+
+func TestDashboardHandler_PublishPurgesCloudflareAndIntegrationsFields(t *testing.T) {
+	var purgedFiles []string
+	cfServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/zones/zone-123/purge_cache" {
+			t.Errorf("unexpected cloudflare path: %s", r.URL.Path)
+		}
+		var payload struct {
+			Files []string `json:"files"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Errorf("decode purge payload: %v", err)
+		}
+		purgedFiles = append(purgedFiles, payload.Files...)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"success":true,"errors":[]}`))
+	}))
+	defer cfServer.Close()
+
+	purger, err := storage.NewCloudflarePurger(storage.CloudflarePurgerConfig{
+		APIToken: "cf-test-token",
+		ZoneID:   "zone-123",
+		BaseURL:  cfServer.URL,
+	})
+	if err != nil {
+		t.Fatalf("NewCloudflarePurger: %v", err)
+	}
+
+	store := &stubDashboardStore{
+		publishedPage: DashboardPageRecord{
+			ID:           "p1",
+			Slug:         "home",
+			Status:       "published",
+			Version:      3,
+			StoreName:    "Dzair Shop",
+			Subdomain:    "dzair",
+			CustomDomain: "dzairshop.dz",
+		},
+		integrations: DashboardStoreIntegrations{
+			StoreID:          "st-1",
+			StoreName:        "Dzair Shop",
+			Subdomain:        "dzair",
+			AdsCurrency:      "USD",
+			AdsFXRateDZD:     220,
+			GSheetsSheetName: "Orders",
+		},
+	}
+
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	h := NewDashboardHandler(DashboardHandlerConfig{
+		Store:       store,
+		CachePurger: purger,
+		BaseDomain:  "storestore.dz",
+		Logger:      logger,
+	})
+
+	r := chi.NewRouter()
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			ctx := middleware.WithAuth(req.Context(), middleware.AuthClaims{
+				UserID:   "u-1",
+				TenantID: "t-1",
+				Email:    "seller@dz.com",
+				Role:     "owner",
+			})
+			next.ServeHTTP(w, req.WithContext(ctx))
+		})
+	})
+	h.Mount(r)
+
+	t.Run("publish purges subdomain and active custom domain from cloudflare", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/pages/current/publish", nil)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+		want := map[string]bool{
+			"https://dzair.storestore.dz/": false,
+			"https://dzairshop.dz/":        false,
+		}
+		for _, f := range purgedFiles {
+			if _, ok := want[f]; ok {
+				want[f] = true
+			}
+		}
+		for u, seen := range want {
+			if !seen {
+				t.Errorf("expected cloudflare purge for %s, got %v", u, purgedFiles)
+			}
+		}
+	})
+
+	t.Run("update and get store integrations handles gsheets and ads fx fields", func(t *testing.T) {
+		body := bytes.NewBufferString(`{
+			"ads_currency": "eur",
+			"ads_fx_rate_dzd": 245.5,
+			"gsheets_spreadsheet_id": "sheet-abc-123",
+			"gsheets_sheet_name": "Commandes",
+			"gsheets_access_token": "ya29.secret-token"
+		}`)
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/store/integrations", body)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+		var out DashboardStoreIntegrations
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("unmarshal integrations: %v", err)
+		}
+		if out.AdsCurrency != "EUR" || out.AdsFXRateDZD != 245.5 {
+			t.Errorf("unexpected ads fx fields: currency=%q rate=%v", out.AdsCurrency, out.AdsFXRateDZD)
+		}
+		if out.GSheetsSpreadsheetID != "sheet-abc-123" || out.GSheetsSheetName != "Commandes" || !out.HasGSheetsAccessToken {
+			t.Errorf("unexpected gsheets fields: %+v", out)
+		}
+		if strings.Contains(rec.Body.String(), "ya29.secret-token") {
+			t.Error("gsheets_access_token must never be returned in plaintext")
+		}
+	})
+
+	t.Run("update store integrations rejects invalid ads_currency and ads_fx_rate_dzd", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/store/integrations", bytes.NewBufferString(`{"ads_currency":"GBP"}`))
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for invalid ads_currency, got %d", rec.Code)
+		}
+
+		req2 := httptest.NewRequest(http.MethodPut, "/api/v1/store/integrations", bytes.NewBufferString(`{"ads_fx_rate_dzd":0}`))
+		rec2 := httptest.NewRecorder()
+		r.ServeHTTP(rec2, req2)
+		if rec2.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for non-positive ads_fx_rate_dzd, got %d", rec2.Code)
 		}
 	})
 }

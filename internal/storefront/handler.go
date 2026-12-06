@@ -514,7 +514,7 @@ func (h *Handler) HandlePublicHome(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	schema, err := sdui.ParseAndValidate(rec.RawSDUISchema)
+	schema, err := sdui.Parse(rec.RawSDUISchema)
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "stored sdui schema is invalid",
 			slog.String("tenant_id", tenant.TenantID),
@@ -653,29 +653,29 @@ func (h *Handler) renderHTML(w http.ResponseWriter, r *http.Request, data templa
 }
 
 func applyStoreDefaults(schema *sdui.PageSchema, rec PublishedPageRecord) {
-	if schema.Locale == "" && rec.DefaultLocale != "" {
+	if strings.TrimSpace(schema.Locale) == "" && rec.DefaultLocale != "" {
 		schema.Locale = rec.DefaultLocale
 	}
-	if schema.Currency == "" && rec.Currency != "" {
+	if strings.TrimSpace(schema.Currency) == "" && rec.Currency != "" {
 		schema.Currency = rec.Currency
 	}
-	if schema.Theme.BrandPrimary == "" && rec.BrandPrimary != "" {
+	if strings.TrimSpace(schema.Theme.BrandPrimary) == "" && rec.BrandPrimary != "" {
 		schema.Theme.BrandPrimary = rec.BrandPrimary
 	}
-	if schema.Theme.BrandSurface == "" && rec.BrandSurface != "" {
+	if strings.TrimSpace(schema.Theme.BrandSurface) == "" && rec.BrandSurface != "" {
 		schema.Theme.BrandSurface = rec.BrandSurface
 	}
-	if schema.SEO.Title == "" {
+	if strings.TrimSpace(schema.SEO.Title) == "" {
 		if rec.SEOTitle != "" {
 			schema.SEO.Title = rec.SEOTitle
 		} else if rec.PageTitle != "" {
 			schema.SEO.Title = rec.PageTitle
 		}
 	}
-	if schema.SEO.Description == "" && rec.SEODescription != "" {
+	if strings.TrimSpace(schema.SEO.Description) == "" && rec.SEODescription != "" {
 		schema.SEO.Description = rec.SEODescription
 	}
-	if schema.SEO.OGImageURL == "" && rec.OGImageURL != "" {
+	if strings.TrimSpace(schema.SEO.OGImageURL) == "" && rec.OGImageURL != "" {
 		schema.SEO.OGImageURL = rec.OGImageURL
 	}
 }

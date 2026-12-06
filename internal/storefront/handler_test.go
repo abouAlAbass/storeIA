@@ -127,6 +127,73 @@ func TestHandlePublicHomeSetsCacheControlAndRendersHTML(t *testing.T) {
 	}
 }
 
+func TestHandlePublicHomeAppliesStoreDefaultsBeforeValidation(t *testing.T) {
+	const minimalSchemaJSON = `{
+		"schema_version": 1,
+		"blocks": [
+			{
+				"id": "hero-1",
+				"type": "hero",
+				"props": {
+					"headline": "Montre Classique",
+					"image_url": "https://cdn.example.dz/watch.webp",
+					"price_dzd": 4900,
+					"cta_label": "Commander"
+				}
+			}
+		]
+	}`
+
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	store := &stubPageStore{
+		rec: PublishedPageRecord{
+			StoreID:       "store-fr",
+			StoreName:     "Atelier Alger",
+			DefaultLocale: "fr",
+			Currency:      "EUR",
+			BrandPrimary:  "#FACC15", // bright yellow -> YIQ contrast should compute dark text (#111827)
+			BrandSurface:  "#F8FAFC",
+			RawSDUISchema: []byte(minimalSchemaJSON),
+		},
+	}
+
+	h := NewHandler(HandlerConfig{
+		Store:         store,
+		StylesheetURL: "/assets/storefront.css",
+		Logger:        logger,
+	})
+
+	r := chi.NewRouter()
+	h.MountPublic(r)
+
+	req := httptest.NewRequest(http.MethodGet, "https://atelier.domaine.dz/", nil)
+	req = req.WithContext(middleware.WithTenant(req.Context(), middleware.TenantInfo{
+		TenantID: "tenant-fr",
+		Slug:     "atelier",
+		Status:   "active",
+		Host:     "atelier.domaine.dz",
+	}))
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	body := rec.Body.String()
+	for _, want := range []string{
+		`lang="fr" dir="ltr"`,
+		`--brand-primary:#FACC15`,
+		`--brand-on-primary:#111827`,
+		`--brand-surface:#F8FAFC`,
+		`4 900 EUR`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("response HTML missing store default %q", want)
+		}
+	}
+}
+
 func TestHandlePublicHomeInjectsPixelsConditionallyAndSkipsInPreview(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	store := &stubPageStore{
