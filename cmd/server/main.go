@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -20,6 +22,7 @@ import (
 	"storestore/internal/config"
 	"storestore/internal/crypto"
 	"storestore/internal/dashboard"
+	"storestore/internal/db"
 	"storestore/internal/integrations"
 	appmw "storestore/internal/middleware"
 	"storestore/internal/storage"
@@ -32,15 +35,81 @@ import (
 const healthzPayload = `{"status":"ok"}`
 
 func main() {
+	healthcheck := flag.Bool("healthcheck", false, "probe local /healthz endpoint and exit")
+	migrateOnly := flag.Bool("migrate", false, "apply pending database migrations and exit")
+	flag.Parse()
+
+	if *healthcheck {
+		if err := runHealthcheck(); err != nil {
+			fmt.Fprintf(os.Stderr, "healthcheck failed: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	bootLogger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
 		Level: slog.LevelInfo,
 	}))
 	slog.SetDefault(bootLogger)
 
+	if *migrateOnly {
+		if err := runMigrateOnly(context.Background(), bootLogger); err != nil {
+			slog.Error("database migration failed", slog.String("error", err.Error()))
+			os.Exit(1)
+		}
+		return
+	}
+
 	if err := run(context.Background()); err != nil {
 		slog.Error("server exited with error", slog.String("error", err.Error()))
 		os.Exit(1)
 	}
+}
+
+func runHealthcheck() error {
+	port := strings.TrimSpace(os.Getenv("PORT"))
+	if port == "" {
+		port = "8080"
+	}
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get("http://127.0.0.1:" + port + "/healthz")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("unexpected status %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func runMigrateOnly(parentCtx context.Context, logger *slog.Logger) error {
+	dbURL := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	if dbURL == "" {
+		return fmt.Errorf("DATABASE_URL is required")
+	}
+	ctx, stop := signal.NotifyContext(parentCtx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	pool, err := newDBPool(ctx, config.DBConfig{
+		URL:             dbURL,
+		MaxConns:        2,
+		MinConns:        1,
+		MaxConnLifetime: 5 * time.Minute,
+		MaxConnIdleTime: time.Minute,
+		ConnectTimeout:  30 * time.Second,
+	}, logger)
+	if err != nil {
+		return fmt.Errorf("connect database: %w", err)
+	}
+	defer pool.Close()
+
+	applied, err := db.RunMigrations(ctx, pool, logger)
+	if err != nil {
+		return err
+	}
+	logger.Info("database migrations complete", slog.Int("applied", applied))
+	return nil
 }
 
 func run(parentCtx context.Context) error {
@@ -57,11 +126,21 @@ func run(parentCtx context.Context) error {
 	ctx, stop := signal.NotifyContext(parentCtx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := newDBPool(ctx, cfg.DB)
+	pool, err := newDBPool(ctx, cfg.DB, logger)
 	if err != nil {
 		return fmt.Errorf("connect database: %w", err)
 	}
 	defer pool.Close()
+
+	if cfg.DB.AutoMigrate {
+		applied, migErr := db.RunMigrations(ctx, pool, logger)
+		if migErr != nil {
+			return fmt.Errorf("run database migrations: %w", migErr)
+		}
+		if applied > 0 {
+			logger.Info("database migrations applied on startup", slog.Int("applied", applied))
+		}
+	}
 
 	jwtMgr, err := appmw.NewJWTManager(cfg.Auth.JWTSecret, cfg.Auth.SessionTTL, appmw.DefaultJWTIssuer)
 	if err != nil {
@@ -295,7 +374,7 @@ func run(parentCtx context.Context) error {
 	return nil
 }
 
-func newDBPool(ctx context.Context, cfg config.DBConfig) (*pgxpool.Pool, error) {
+func newDBPool(ctx context.Context, cfg config.DBConfig, logger *slog.Logger) (*pgxpool.Pool, error) {
 	poolCfg, err := pgxpool.ParseConfig(cfg.URL)
 	if err != nil {
 		return nil, fmt.Errorf("parse database url: %w", err)
@@ -310,14 +389,47 @@ func newDBPool(ctx context.Context, cfg config.DBConfig) (*pgxpool.Pool, error) 
 		return nil, fmt.Errorf("create pgx pool: %w", err)
 	}
 
-	pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	if err := pool.Ping(pingCtx); err != nil {
-		pool.Close()
-		return nil, fmt.Errorf("ping database: %w", err)
+	connectTimeout := cfg.ConnectTimeout
+	if connectTimeout <= 0 {
+		connectTimeout = 30 * time.Second
 	}
+	deadline := time.Now().Add(connectTimeout)
+	backoff := 500 * time.Millisecond
 
-	return pool, nil
+	var lastErr error
+	for attempt := 1; ; attempt++ {
+		pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		lastErr = pool.Ping(pingCtx)
+		cancel()
+		if lastErr == nil {
+			return pool, nil
+		}
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			pool.Close()
+			return nil, fmt.Errorf("ping database after %d attempts: %w", attempt, lastErr)
+		}
+		if logger != nil {
+			logger.Warn("waiting for postgres to become ready",
+				slog.Int("attempt", attempt),
+				slog.Duration("retry_in", backoff),
+				slog.String("error", lastErr.Error()),
+			)
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			pool.Close()
+			return nil, fmt.Errorf("ping database cancelled: %w", ctx.Err())
+		case <-timer.C:
+		}
+		if backoff < 2*time.Second {
+			backoff *= 2
+			if backoff > 2*time.Second {
+				backoff = 2 * time.Second
+			}
+		}
+	}
 }
 
 type routerDeps struct {

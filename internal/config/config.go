@@ -67,6 +67,8 @@ type DBConfig struct {
 	MinConns        int32
 	MaxConnLifetime time.Duration
 	MaxConnIdleTime time.Duration
+	ConnectTimeout  time.Duration
+	AutoMigrate     bool
 }
 
 // R2Config holds Cloudflare R2 object storage credentials and endpoints.
@@ -149,6 +151,8 @@ func LoadFrom(lookup LookupFunc) (Config, error) {
 			MinConns:        int32(r.intDefault("DB_MIN_CONNS", 2)),
 			MaxConnLifetime: r.durationDefault("DB_MAX_CONN_LIFETIME", 30*time.Minute),
 			MaxConnIdleTime: r.durationDefault("DB_MAX_CONN_IDLE_TIME", 5*time.Minute),
+			ConnectTimeout:  r.durationDefault("DB_CONNECT_TIMEOUT", 30*time.Second),
+			AutoMigrate:     r.boolDefault("AUTO_MIGRATE", true),
 		},
 		R2: R2Config{
 			AccountID:       r.stringMaybeRequired("R2_ACCOUNT_ID", isProd),
@@ -284,6 +288,9 @@ func validateConfig(cfg *Config, errs *[]error) {
 	}
 	if cfg.DB.MaxConnIdleTime <= 0 {
 		*errs = append(*errs, fmt.Errorf("DB_MAX_CONN_IDLE_TIME must be positive"))
+	}
+	if cfg.DB.ConnectTimeout <= 0 {
+		*errs = append(*errs, fmt.Errorf("DB_CONNECT_TIMEOUT must be positive"))
 	}
 
 	// R2 validation

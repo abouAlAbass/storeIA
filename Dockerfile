@@ -66,8 +66,9 @@ COPY --from=dashboard-builder /src/web/dashboard/dist ./web/dashboard/dist
 COPY --from=storefront-css-builder /src/internal/storefront/assets ./internal/storefront/assets
 
 # Generate Go code from .templ files and build fully static binary
+# (includes embedded internal/db/migrations/*.sql for automatic Postgres migrations)
 RUN templ generate && \
-    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-$(go env GOARCH)} \
     go build -trimpath \
       -tags="netgo,osusergo" \
       -ldflags="-s -w" \
@@ -75,18 +76,23 @@ RUN templ generate && \
 
 # ==============================================================================
 # Stage 4: Minimal Distroless Runtime (< 60 MiB RAM target on Dokploy)
-# Note: Configure Dokploy/Traefik HTTP healthcheck on GET /healthz (port 8080).
+# Built-in -healthcheck and AUTO_MIGRATE=true work out of the box on Dokploy.
 # ==============================================================================
 FROM gcr.io/distroless/static-debian12:nonroot AS runtime
 
 ENV APP_ENV=production \
     PORT=8080 \
+    AUTO_MIGRATE=true \
+    DB_CONNECT_TIMEOUT=30s \
     GOMEMLIMIT=48MiB \
     GOGC=50
 
 COPY --from=go-builder /out/server /server
 
 EXPOSE 8080
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=3 \
+    CMD ["/server", "-healthcheck"]
 
 USER nonroot:nonroot
 
