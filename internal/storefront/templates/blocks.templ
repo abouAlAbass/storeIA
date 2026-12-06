@@ -1,0 +1,482 @@
+package templates
+
+import (
+	"strconv"
+
+	"storestore/internal/sdui"
+)
+
+templ HeroSection(block sdui.HeroBlock, currency string) {
+	<section class="rounded-2xl border border-slate-200 bg-[var(--brand-surface)] overflow-hidden shadow-sm">
+		<div class="grid grid-cols-1 md:grid-cols-2 gap-6 items-center">
+			<div class="aspect-square w-full bg-slate-100 overflow-hidden">
+				<img
+					src={ block.ImageURL }
+					alt={ block.ImageAlt }
+					loading="eager"
+					decoding="async"
+					class="h-full w-full object-cover"
+				/>
+			</div>
+			<div class="p-5 md:p-6 flex flex-col gap-4 text-start">
+				if block.Badge != "" {
+					<span class="inline-flex self-start items-center rounded-full px-3 py-1 text-xs font-semibold brand-btn">
+						{ block.Badge }
+					</span>
+				}
+				<h1 class="text-2xl md:text-3xl font-extrabold tracking-tight text-slate-900 text-start">
+					{ block.Headline }
+				</h1>
+				if block.Subheadline != "" {
+					<p class="text-sm md:text-base text-slate-600 leading-relaxed text-start">
+						{ block.Subheadline }
+					</p>
+				}
+				<div class="flex flex-wrap items-baseline gap-3 pt-1">
+					<span dir="ltr" class="tabular-nums text-2xl md:text-3xl font-extrabold brand-accent-text">
+						{ FormatPriceDZD(block.PriceDZD, currency) }
+					</span>
+					if block.CompareAtPriceDZD > block.PriceDZD {
+						<span dir="ltr" class="tabular-nums text-base text-slate-400 line-through">
+							{ FormatPriceDZD(block.CompareAtPriceDZD, currency) }
+						</span>
+					}
+				</div>
+				<a
+					href={ templ.SafeURL(block.CTATarget) }
+					class="mt-2 inline-flex w-full items-center justify-center rounded-xl px-5 py-3.5 text-base font-bold shadow-sm transition opacity-95 hover:opacity-100 brand-btn"
+				>
+					{ block.CTALabel }
+				</a>
+			</div>
+		</div>
+	</section>
+}
+
+templ OfferPacksSection(block sdui.OfferPacksBlock, data RenderData) {
+	<section class="space-y-4 text-start" data-offer-packs>
+		<div class="space-y-1">
+			<h2 class="text-xl font-bold text-slate-900 text-start">{ block.Title }</h2>
+			if block.Subtitle != "" {
+				<p class="text-sm text-slate-600 text-start">{ block.Subtitle }</p>
+			}
+		</div>
+		<div class="grid grid-cols-1 gap-3" role="radiogroup" aria-label={ block.Title }>
+			for _, pack := range block.Packs {
+				<label
+					class={ "relative flex items-center justify-between gap-3 rounded-xl border-2 p-4 cursor-pointer transition bg-[var(--brand-surface)]", templ.KV("brand-accent-border shadow-sm", pack.IsDefault), templ.KV("border-slate-200 hover:border-slate-300", !pack.IsDefault) }
+					data-pack-card
+				>
+					<div class="flex items-start gap-3 text-start">
+						<input
+							type="radio"
+							name="offer_pack_id"
+							value={ pack.ID }
+							checked?={ pack.IsDefault }
+							data-pack-price={ strconv.FormatInt(pack.PriceDZD, 10) }
+							data-pack-qty={ strconv.Itoa(pack.Quantity) }
+							data-pack-free-shipping={ strconv.FormatBool(pack.FreeShipping) }
+							class="mt-1 h-4 w-4 shrink-0"
+						/>
+						<div class="space-y-1 text-start">
+							<div class="flex flex-wrap items-center gap-2">
+								<span class="font-bold text-slate-900 text-start">{ pack.Label }</span>
+								if pack.Badge != "" {
+									<span class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold brand-btn">
+										{ pack.Badge }
+									</span>
+								}
+							</div>
+							if pack.FreeShipping {
+								<span class="inline-block text-xs font-medium text-emerald-700 text-start">
+									{ data.Labels().FreeShippingBadge }
+								</span>
+							}
+						</div>
+					</div>
+					<div class="flex flex-col items-end shrink-0">
+						<span dir="ltr" class="tabular-nums text-lg font-extrabold text-slate-900">
+							{ FormatPriceDZD(pack.PriceDZD, data.Schema.Currency) }
+						</span>
+						if pack.CompareAtPriceDZD > pack.PriceDZD {
+							<span dir="ltr" class="tabular-nums text-xs text-slate-400 line-through">
+								{ FormatPriceDZD(pack.CompareAtPriceDZD, data.Schema.Currency) }
+							</span>
+						}
+					</div>
+				</label>
+			}
+		</div>
+	</section>
+}
+
+templ CODFormSection(block sdui.CODFormBlock, data RenderData) {
+	<section id={ block.AnchorID } class="rounded-2xl border-2 brand-accent-border bg-[var(--brand-surface)] p-5 md:p-6 shadow-sm space-y-5 text-start">
+		<div class="space-y-1">
+			<h2 class="text-xl font-extrabold text-slate-900 text-start">{ block.Title }</h2>
+			if block.Subtitle != "" {
+				<p class="text-sm text-slate-600 text-start">{ block.Subtitle }</p>
+			}
+		</div>
+		<form
+			method="post"
+			action={ templ.SafeURL(block.ActionURL) }
+			class="space-y-4"
+			data-cod-form
+			data-unit-price={ strconv.FormatInt(block.UnitPriceDZD, 10) }
+			data-currency={ data.Schema.Currency }
+			data-preview={ strconv.FormatBool(data.IsPreview) }
+			x-data={ CODCheckoutAlpineInit(block, data) }
+			@submit="submitOrder($event)"
+		>
+			<!-- Honeypot anti-bot field (hidden from real users) -->
+			<div class="hidden" aria-hidden="true">
+				<label for="cod-website">Website</label>
+				<input id="cod-website" name="website" type="text" tabindex="-1" autocomplete="off" x-model="website"/>
+			</div>
+			<!-- Client-generated event_id (never generated in cached SSR HTML) -->
+			<input type="hidden" name="event_id" value="" data-cod-event-id/>
+			<input type="hidden" name="selected_pack_id" :value="selectedPackId" data-cod-pack-id/>
+			<input type="hidden" name="variant" :value="selectedVariant"/>
+
+			if len(block.Variants) > 0 {
+				<fieldset class="space-y-2 text-start">
+					<legend class="text-sm font-semibold text-slate-800 text-start">{ data.Labels().VariantLabel }</legend>
+					<div class="flex flex-wrap gap-2">
+						for i, v := range block.Variants {
+							<button
+								type="button"
+								data-variant={ v }
+								@click="selectVariant($el.dataset.variant)"
+								:class="selectedVariant === $el.dataset.variant ? 'brand-btn brand-accent-border' : 'border-slate-300 text-slate-800 bg-white'"
+								class={ "rounded-xl border px-3.5 py-2 text-sm font-semibold transition", templ.KV("brand-btn", i == 0) }
+							>
+								{ v }
+							</button>
+						}
+					</div>
+				</fieldset>
+			}
+
+			<div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+				<div class="space-y-1.5 text-start">
+					<label for="cod-full-name" class="block text-sm font-semibold text-slate-800 text-start">
+						{ data.Labels().FullNameLabel }
+					</label>
+					<input
+						id="cod-full-name"
+						name="customer_name"
+						type="text"
+						required
+						maxlength="120"
+						x-model="customerName"
+						placeholder={ data.Labels().FullNamePlaceholder }
+						class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-start focus:outline-none focus:ring-2"
+					/>
+				</div>
+
+				<div class="space-y-1.5 text-start">
+					<label for="cod-phone" class="block text-sm font-semibold text-slate-800 text-start">
+						{ data.Labels().PhoneLabel }
+					</label>
+					<input
+						id="cod-phone"
+						name="customer_phone"
+						type="tel"
+						inputmode="numeric"
+						dir="ltr"
+						required
+						x-model="customerPhone"
+						pattern="^0[567][0-9]{8}$"
+						placeholder={ data.Labels().PhonePlaceholder }
+						class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm tabular-nums text-start focus:outline-none focus:ring-2"
+					/>
+				</div>
+			</div>
+
+			<div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+				<div class="space-y-1.5 text-start">
+					<label for="cod-wilaya" class="block text-sm font-semibold text-slate-800 text-start">
+						{ data.Labels().WilayaLabel }
+					</label>
+					<select
+						id="cod-wilaya"
+						name="wilaya_code"
+						required
+						data-cod-wilaya
+						x-ref="wilayaSelect"
+						x-model="wilayaCode"
+						@focus="ensureGeo()"
+						@change="onWilayaChange()"
+						class="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-start focus:outline-none focus:ring-2"
+					>
+						<option value="">{ data.Labels().WilayaPlaceholder }</option>
+						for _, w := range data.ShippingRates {
+							<option
+								value={ strconv.Itoa(int(w.Code)) }
+								data-home-fee={ strconv.FormatInt(w.HomeFeeDZD, 10) }
+								data-stop-desk-fee={ strconv.FormatInt(w.StopDeskFeeDZD, 10) }
+							>
+								{ strconv.Itoa(int(w.Code)) } - { w.Name }
+							</option>
+						}
+					</select>
+				</div>
+
+				<div class="space-y-1.5 text-start">
+					<label for="cod-commune" class="block text-sm font-semibold text-slate-800 text-start">
+						{ data.Labels().CommuneLabel }
+					</label>
+					<select
+						id="cod-commune"
+						name="commune"
+						required
+						data-cod-commune
+						x-model="commune"
+						@change="onCommuneChange()"
+						:disabled="!wilayaCode || geoLoading"
+						class="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-start focus:outline-none focus:ring-2 disabled:bg-slate-100"
+					>
+						<option value="" x-text={ "geoLoading ? '" + data.Labels().CommuneLoading + "' : '" + data.Labels().CommunePlaceholder + "'" }>
+							{ data.Labels().CommunePlaceholder }
+						</option>
+						<template x-for="c in communes" :key="c.name_fr">
+							<option :value="c.name_fr" x-text="communeLabel(c)"></option>
+						</template>
+					</select>
+				</div>
+			</div>
+
+			<div class="space-y-1.5 text-start">
+				<label for="cod-address" class="block text-sm font-semibold text-slate-800 text-start">
+					{ data.Labels().AddressLabel }
+				</label>
+				<input
+					id="cod-address"
+					name="address"
+					type="text"
+					maxlength="240"
+					x-model="address"
+					placeholder={ data.Labels().AddressPlaceholder }
+					class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-start focus:outline-none focus:ring-2"
+				/>
+			</div>
+
+			if block.EnableStopDesk {
+				<fieldset class="space-y-2 text-start">
+					<legend class="text-sm font-semibold text-slate-800 text-start">{ data.Labels().DeliveryModeLabel }</legend>
+					<div class="grid grid-cols-2 gap-3">
+						<label class="flex items-center gap-2 rounded-xl border border-slate-300 p-3 cursor-pointer text-sm">
+							<input type="radio" name="delivery_type" value="home" checked x-model="deliveryType" data-cod-delivery/>
+							<span>{ data.Labels().DeliveryHome }</span>
+						</label>
+						<label
+							class="flex items-center gap-2 rounded-xl border border-slate-300 p-3 text-sm"
+							:class="stopDeskAvailable ? 'cursor-pointer' : 'opacity-50 cursor-not-allowed bg-slate-100'"
+						>
+							<input
+								type="radio"
+								name="delivery_type"
+								value="stop_desk"
+								x-model="deliveryType"
+								:disabled="!stopDeskAvailable"
+								data-cod-delivery
+							/>
+							<span>{ data.Labels().DeliveryStopDesk }</span>
+						</label>
+					</div>
+					<p
+						x-show="!stopDeskAvailable"
+						x-cloak
+						class="text-xs font-medium text-amber-700 text-start"
+					>
+						{ data.Labels().StopDeskUnavailable }
+					</p>
+				</fieldset>
+			} else {
+				<input type="hidden" name="delivery_type" value="home"/>
+			}
+
+			if block.ShowQuantity {
+				<div class="flex items-center justify-between rounded-xl border border-slate-200 px-3.5 py-2.5">
+					<label for="cod-qty" class="text-sm font-semibold text-slate-800 text-start">{ data.Labels().QuantityLabel }</label>
+					<input
+						id="cod-qty"
+						name="quantity"
+						type="number"
+						min="1"
+						max="20"
+						value="1"
+						dir="ltr"
+						x-model.number="quantity"
+						data-cod-qty
+						class="w-20 rounded-lg border border-slate-300 px-2.5 py-1.5 text-center text-sm font-semibold tabular-nums"
+					/>
+				</div>
+			} else {
+				<input type="hidden" name="quantity" value="1" x-model.number="quantity" data-cod-qty/>
+			}
+
+			<div class="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-2 text-sm">
+				<div class="flex items-center justify-between">
+					<span class="text-slate-600 text-start">{ data.Labels().SubtotalLabel }</span>
+					<span dir="ltr" class="tabular-nums font-semibold text-slate-900" data-cod-subtotal x-text="formatPrice(subtotal)">
+						{ FormatPriceDZD(block.UnitPriceDZD, data.Schema.Currency) }
+					</span>
+				</div>
+				<div class="flex items-center justify-between">
+					<span class="text-slate-600 text-start">{ data.Labels().ShippingLabel }</span>
+					<span dir="ltr" class="tabular-nums font-semibold text-slate-900" data-cod-shipping x-text="formatPrice(shipping)">
+						{ FormatPriceDZD(0, data.Schema.Currency) }
+					</span>
+				</div>
+				<div class="flex items-center justify-between border-t border-slate-200 pt-2 text-base font-extrabold">
+					<span class="text-slate-900 text-start">{ data.Labels().TotalLabel }</span>
+					<span dir="ltr" class="tabular-nums brand-accent-text" data-cod-total x-text="formatPrice(total)">
+						{ FormatPriceDZD(block.UnitPriceDZD, data.Schema.Currency) }
+					</span>
+				</div>
+			</div>
+
+			if data.TurnstileSiteKey != "" && !data.IsPreview {
+				<div class="cf-turnstile" data-sitekey={ data.TurnstileSiteKey }></div>
+			}
+
+			<button
+				type="submit"
+				:disabled="submitting"
+				class="w-full rounded-xl px-5 py-3.5 text-base font-extrabold shadow-sm transition opacity-95 hover:opacity-100 disabled:opacity-60 brand-btn"
+			>
+				<span x-show="!submitting">{ block.SubmitLabel }</span>
+				<span x-show="submitting" x-cloak>{ data.Labels().SubmittingLabel }</span>
+			</button>
+
+			if block.ReassuranceText != "" {
+				<p class="text-center text-xs text-slate-500">
+					{ block.ReassuranceText }
+				</p>
+			}
+			<div
+				x-show="errorMsg !== ''"
+				x-text="errorMsg"
+				x-cloak
+				class="rounded-xl border border-red-200 bg-red-50 p-3 text-sm font-medium text-red-700 text-start"
+				role="alert"
+				data-cod-status
+			></div>
+		</form>
+	</section>
+}
+
+templ BenefitsGridSection(block sdui.BenefitsGridBlock) {
+	<section class="space-y-4 text-start">
+		<div class="space-y-1">
+			<h2 class="text-xl font-bold text-slate-900 text-start">{ block.Title }</h2>
+			if block.Subtitle != "" {
+				<p class="text-sm text-slate-600 text-start">{ block.Subtitle }</p>
+			}
+		</div>
+		<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+			for _, item := range block.Items {
+				<div class="flex items-start gap-3.5 rounded-xl border border-slate-200 bg-[var(--brand-surface)] p-4 shadow-sm">
+					<div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg brand-btn" aria-hidden="true">
+						@benefitIcon(item.Icon)
+					</div>
+					<div class="space-y-1 text-start">
+						<h3 class="text-sm font-bold text-slate-900 text-start">{ item.Title }</h3>
+						if item.Description != "" {
+							<p class="text-xs text-slate-600 leading-relaxed text-start">{ item.Description }</p>
+						}
+					</div>
+				</div>
+			}
+		</div>
+	</section>
+}
+
+templ benefitIcon(name string) {
+	switch name {
+		case "truck":
+			<svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 17h4V5H2v12h3"></path><path d="M20 17h2v-3.34a4 4 0 0 0-1.17-2.83L19 9h-5v8h1"></path><circle cx="7.5" cy="17.5" r="2.5"></circle><circle cx="17.5" cy="17.5" r="2.5"></circle></svg>
+		case "shield":
+			<svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path><path d="m9 12 2 2 4-4"></path></svg>
+		case "clock":
+			<svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+		case "phone":
+			<svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>
+		case "sparkles":
+			<svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3Z"></path></svg>
+		case "gift":
+			<svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4" rx="1"></rect><path d="M12 8v13"></path><path d="M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7"></path></svg>
+		case "star":
+			<svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
+		default:
+			<svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+	}
+}
+
+templ ReviewsSection(block sdui.ReviewsBlock, data RenderData) {
+	<section class="space-y-4 text-start">
+		<div class="flex flex-wrap items-center justify-between gap-2">
+			<h2 class="text-xl font-bold text-slate-900 text-start">{ block.Title }</h2>
+			if block.AverageRating > 0 {
+				<div class="flex items-center gap-2 text-sm text-slate-700">
+					<span dir="ltr" class="tabular-nums font-bold text-amber-500">★ { FormatRating(block.AverageRating) }</span>
+					if block.TotalReviews > 0 {
+						<span class="text-xs text-slate-500">
+							(<span dir="ltr" class="tabular-nums">{ strconv.Itoa(block.TotalReviews) }</span> { data.Labels().ReviewsCountSuffix })
+						</span>
+					}
+				</div>
+			}
+		</div>
+		<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+			for _, review := range block.Items {
+				<article class="rounded-xl border border-slate-200 bg-[var(--brand-surface)] p-4 space-y-2.5 shadow-sm text-start">
+					<div class="flex items-center justify-between gap-2">
+						<div class="text-start">
+							<p class="text-sm font-bold text-slate-900 text-start">{ review.Author }</p>
+							if review.Wilaya != "" {
+								<p class="text-xs text-slate-500 text-start">{ review.Wilaya }</p>
+							}
+						</div>
+						<div dir="ltr" class="tabular-nums text-sm text-amber-500 shrink-0" aria-label={ strconv.Itoa(review.Rating) + "/5" }>
+							for i := 0; i < review.Rating; i++ {
+								<span>★</span>
+							}
+						</div>
+					</div>
+					<p class="text-sm text-slate-700 leading-relaxed text-start">{ review.Comment }</p>
+					if review.Verified {
+						<span class="inline-flex items-center gap-1 text-xs font-medium text-emerald-700">
+							✓ { data.Labels().VerifiedBuyer }
+						</span>
+					}
+				</article>
+			}
+		</div>
+	</section>
+}
+
+templ StickyFooterSection(block sdui.StickyFooterCTA, currency string) {
+	<div class="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-[var(--brand-surface)]/95 backdrop-blur px-4 py-3 shadow-lg">
+		<div class="mx-auto max-w-3xl flex items-center justify-between gap-3">
+			<div class="flex flex-col text-start">
+				if block.PriceDZD > 0 {
+					<span dir="ltr" class="tabular-nums text-lg font-extrabold text-slate-900">
+						{ FormatPriceDZD(block.PriceDZD, currency) }
+					</span>
+				}
+				if block.Subtext != "" {
+					<span class="text-xs text-slate-500 text-start">{ block.Subtext }</span>
+				}
+			</div>
+			<a
+				href={ templ.SafeURL(block.Target) }
+				class="inline-flex items-center justify-center rounded-xl px-6 py-3 text-sm font-extrabold shadow-sm transition opacity-95 hover:opacity-100 brand-btn ms-auto"
+			>
+				{ block.Label }
+			</a>
+		</div>
+	</div>
+}

@@ -1,0 +1,141 @@
+package templates
+
+import "strconv"
+
+templ ThankYouPage(data ThankYouRenderData) {
+	<!DOCTYPE html>
+	<html lang={ data.Lang() } dir={ data.Dir() } style={ data.ThemeStyleMap() }>
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<meta name="robots" content="noindex, nofollow"/>
+			<title>{ data.Labels().ThankYouTitle } | { data.StoreName }</title>
+			if data.StylesheetURL != "" {
+				<link rel="stylesheet" href={ data.StylesheetURL }/>
+			}
+			<style>
+				body {
+					background-color: var(--brand-surface, #FFFFFF);
+					color: #111827;
+					font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Arabic", sans-serif;
+				}
+				.brand-btn {
+					background-color: var(--brand-primary, #111827);
+					color: var(--brand-on-primary, #FFFFFF);
+				}
+				.brand-accent-text {
+					color: var(--brand-primary, #111827);
+				}
+			</style>
+		</head>
+		<body class="min-h-screen antialiased text-slate-900 bg-[var(--brand-surface)]">
+			if data.StoreName != "" || data.LogoURL != "" {
+				<header class="border-b border-slate-200/80 bg-[var(--brand-surface)]">
+					<div class="mx-auto max-w-2xl px-4 py-3 flex items-center gap-3">
+						if data.LogoURL != "" {
+							<img src={ data.LogoURL } alt={ data.StoreName } class="h-8 w-8 rounded-lg object-cover"/>
+						}
+						if data.StoreName != "" {
+							<span class="text-base font-bold tracking-tight text-start">{ data.StoreName }</span>
+						}
+					</div>
+				</header>
+			}
+			<main class="mx-auto max-w-2xl px-4 py-8">
+				<section class="rounded-2xl border border-slate-200 bg-[var(--brand-surface)] p-6 shadow-sm space-y-6 text-start">
+					<div class="flex flex-col items-center text-center space-y-3">
+						<div class="flex h-14 w-14 items-center justify-center rounded-full bg-emerald-100 text-emerald-700" aria-hidden="true">
+							<svg class="h-8 w-8" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+								<polyline points="20 6 9 17 4 12"></polyline>
+							</svg>
+						</div>
+						<h1 class="text-2xl font-extrabold text-slate-900">{ data.Labels().ThankYouTitle }</h1>
+						<p class="text-sm text-slate-600 max-w-md">{ data.Labels().ThankYouSubtitle }</p>
+						<div class="inline-flex items-center gap-2 rounded-full bg-slate-100 px-4 py-1.5 text-sm font-semibold text-slate-800">
+							<span>{ data.Labels().OrderNumberLabel }:</span>
+							<span dir="ltr" class="tabular-nums font-extrabold brand-accent-text">{ data.OrderNumber }</span>
+						</div>
+					</div>
+
+					<div class="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-3 text-sm">
+						<div class="flex items-center justify-between gap-2">
+							<span class="text-slate-600 text-start">{ data.Labels().CustomerLabel }</span>
+							<span class="font-semibold text-slate-900 text-end">{ data.CustomerName }</span>
+						</div>
+						<div class="flex items-center justify-between gap-2">
+							<span class="text-slate-600 text-start">{ data.Labels().PhoneLabel }</span>
+							<span dir="ltr" class="tabular-nums font-semibold text-slate-900">{ data.CustomerPhone }</span>
+						</div>
+						<div class="flex items-center justify-between gap-2">
+							<span class="text-slate-600 text-start">{ data.Labels().LocationLabel }</span>
+							<span class="font-semibold text-slate-900 text-end">{ data.WilayaName } — { data.Commune }</span>
+						</div>
+						<div class="flex items-center justify-between gap-2">
+							<span class="text-slate-600 text-start">{ data.Labels().DeliveryModeLabel }</span>
+							<span class="font-semibold text-slate-900 text-end">
+								if data.DeliveryType == "stop_desk" {
+									{ data.Labels().DeliveryStopDesk }
+								} else {
+									{ data.Labels().DeliveryHome }
+								}
+							</span>
+						</div>
+					</div>
+
+					if len(data.Items) > 0 {
+						<div class="rounded-xl border border-slate-200 p-4 space-y-2.5 text-sm">
+							for _, item := range data.Items {
+								<div class="flex items-center justify-between gap-2">
+									<div class="text-start">
+										<span class="font-semibold text-slate-900">{ item.Label }</span>
+										if item.Variant != "" {
+											<span class="ms-1 text-xs text-slate-500">({ item.Variant })</span>
+										}
+										<span dir="ltr" class="ms-1 tabular-nums text-xs text-slate-500">× { strconv.Itoa(item.Quantity) }</span>
+									</div>
+									<span dir="ltr" class="tabular-nums font-semibold text-slate-900 shrink-0">
+										{ FormatPriceDZD(item.LineTotalDZD, data.Currency) }
+									</span>
+								</div>
+							}
+							<div class="border-t border-slate-200 pt-2.5 space-y-1.5">
+								<div class="flex items-center justify-between">
+									<span class="text-slate-600 text-start">{ data.Labels().SubtotalLabel }</span>
+									<span dir="ltr" class="tabular-nums font-semibold text-slate-900">{ FormatPriceDZD(data.SubtotalDZD, data.Currency) }</span>
+								</div>
+								<div class="flex items-center justify-between">
+									<span class="text-slate-600 text-start">{ data.Labels().ShippingLabel }</span>
+									<span dir="ltr" class="tabular-nums font-semibold text-slate-900">{ FormatPriceDZD(data.ShippingDZD, data.Currency) }</span>
+								</div>
+								<div class="flex items-center justify-between border-t border-slate-200 pt-2 text-base font-extrabold">
+									<span class="text-slate-900 text-start">{ data.Labels().TotalLabel }</span>
+									<span dir="ltr" class="tabular-nums brand-accent-text">{ FormatPriceDZD(data.TotalDZD, data.Currency) }</span>
+								</div>
+							</div>
+						</div>
+					}
+
+					<div class="flex flex-col gap-3">
+						if data.WhatsAppURL != "" {
+							<a
+								href={ templ.SafeURL(data.WhatsAppURL) }
+								target="_blank"
+								rel="noopener noreferrer"
+								data-whatsapp-confirm
+								class="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-5 py-3.5 text-base font-extrabold text-white shadow-sm transition"
+							>
+								<span>{ data.Labels().WhatsAppConfirmLabel }</span>
+							</a>
+						}
+						<a
+							href="/"
+							class="inline-flex w-full items-center justify-center rounded-xl border border-slate-300 px-5 py-3 text-sm font-semibold text-slate-700 hover:bg-slate-50 transition"
+						>
+							{ data.Labels().BackToStoreLabel }
+						</a>
+					</div>
+				</section>
+			</main>
+		</body>
+	</html>
+}

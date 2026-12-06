@@ -1,0 +1,13 @@
+{
+  "name": "storestore-storefront-css",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": {
+    "build": "tailwindcss -i ./input.css -o ../../internal/storefront/assets/storefront.css --minify",
+    "watch": "tailwindcss -i ./input.css -o ../../internal/storefront/assets/storefront.css --watch"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "^4.1.4",
+    "tailwindcss": "^4.1.4"
+  }
+}

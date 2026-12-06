@@ -1,0 +1,36 @@
+package templates
+
+import "storestore/internal/sdui"
+
+templ Page(data RenderData) {
+	@Layout(data) {
+		for _, block := range data.Schema.Blocks {
+			switch block.Type {
+				case sdui.BlockTypeHero:
+					if block.Hero != nil {
+						@HeroSection(*block.Hero, data.Schema.Currency)
+					}
+				case sdui.BlockTypeOfferPacks:
+					if block.OfferPacks != nil {
+						@OfferPacksSection(*block.OfferPacks, data)
+					}
+				case sdui.BlockTypeCODForm:
+					if block.CODForm != nil {
+						@CODFormSection(*block.CODForm, data)
+					}
+				case sdui.BlockTypeBenefitsGrid:
+					if block.BenefitsGrid != nil {
+						@BenefitsGridSection(*block.BenefitsGrid)
+					}
+				case sdui.BlockTypeReviews:
+					if block.Reviews != nil {
+						@ReviewsSection(*block.Reviews, data)
+					}
+				case sdui.BlockTypeStickyFooterCTA:
+					if block.StickyFooterCTA != nil {
+						@StickyFooterSection(*block.StickyFooterCTA, data.Schema.Currency)
+					}
+			}
+		}
+	}
+}

@@ -1,0 +1,13 @@
+# Binaries & build outputs
+/bin/
+*.exe
+*.out
+
+# Environment secrets
+.env
+.env.local
+
+# Frontend dependencies & builds
+web/dashboard/node_modules/
+web/dashboard/dist/
+web/storefront-css/node_modules/

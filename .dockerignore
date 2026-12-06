@@ -1,0 +1,25 @@
+# Git & editor files
+.git
+.gitignore
+.agents
+.vscode
+.idea
+
+# Local binaries & build outputs
+bin/
+*.exe
+*.out
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Node dependencies & local dist (rebuilt inside Docker)
+web/dashboard/node_modules/
+web/dashboard/dist/
+web/storefront-css/node_modules/
+
+# Ops scripts & load tests (not needed in production image)
+scripts/
+tests/
