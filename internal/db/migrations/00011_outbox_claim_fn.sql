@@ -14,27 +14,31 @@ CREATE POLICY outbox_events_worker_claim ON outbox_events
 -- +goose StatementBegin
 CREATE OR REPLACE FUNCTION claim_pending_outbox_events(p_limit INT)
 RETURNS SETOF outbox_events
-LANGUAGE sql
+LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
-SET app.outbox_worker = 'on'
 AS $$
-    WITH claimed AS (
-        SELECT id
-        FROM public.outbox_events
-        WHERE status = 'pending'
-          AND next_attempt_at <= now()
-        ORDER BY next_attempt_at ASC, created_at ASC
-        LIMIT CASE WHEN p_limit IS NULL OR p_limit <= 0 THEN 20 ELSE p_limit END
-        FOR UPDATE SKIP LOCKED
-    )
-    UPDATE public.outbox_events AS e
-    SET status = 'processing',
-        locked_at = now(),
-        attempts = e.attempts + 1
-    FROM claimed
-    WHERE e.id = claimed.id
-    RETURNING e.*;
+BEGIN
+    PERFORM set_config('app.outbox_worker', 'on', true);
+    RETURN QUERY
+        WITH claimed AS (
+            SELECT id
+            FROM public.outbox_events
+            WHERE status = 'pending'
+              AND next_attempt_at <= now()
+            ORDER BY next_attempt_at ASC, created_at ASC
+            LIMIT CASE WHEN p_limit IS NULL OR p_limit <= 0 THEN 20 ELSE p_limit END
+            FOR UPDATE SKIP LOCKED
+        )
+        UPDATE public.outbox_events AS e
+        SET status = 'processing',
+            locked_at = now(),
+            attempts = e.attempts + 1
+        FROM claimed
+        WHERE e.id = claimed.id
+        RETURNING e.*;
+    PERFORM set_config('app.outbox_worker', 'off', true);
+END;
 $$;
 -- +goose StatementEnd
 
