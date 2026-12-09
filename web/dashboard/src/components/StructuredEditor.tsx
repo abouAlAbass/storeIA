@@ -118,13 +118,16 @@ export function StructuredEditor({
 
   function updateBlock<T extends Block['type']>(
     type: T,
-    updater: (props: Extract<Block, { type: T }>['props']) => Extract<Block, { type: T }>['props'],
+    updater: (
+      props: { [B in Block as B['type']]: B['props'] }[T],
+    ) => { [B in Block as B['type']]: B['props'] }[T],
   ) {
     const nextBlocks = schema.blocks.map((block) => {
       if (block.type !== type) return block;
+      const typedProps = block.props as { [B in Block as B['type']]: B['props'] }[T];
       return {
         ...block,
-        props: updater(block.props as Extract<Block, { type: T }>['props']),
+        props: updater(typedProps),
       } as Block;
     });
     onChangeSchema({ ...schema, blocks: nextBlocks });
