@@ -457,13 +457,15 @@ func TestMigration00011_DefinesSecurityDefinerClaimFunction(t *testing.T) {
 	sqlText := string(raw)
 
 	requiredSnippets := []string{
+		"CREATE POLICY outbox_events_worker_claim ON outbox_events",
 		"CREATE OR REPLACE FUNCTION claim_pending_outbox_events(p_limit INT)",
 		"RETURNS SETOF outbox_events",
 		"SECURITY DEFINER",
 		"SET search_path = public, pg_temp",
-		"SET row_security = off",
+		"SET app.outbox_worker = 'on'",
 		"FOR UPDATE SKIP LOCKED",
 		"DROP FUNCTION IF EXISTS claim_pending_outbox_events(INT);",
+		"DROP POLICY IF EXISTS outbox_events_worker_claim ON outbox_events;",
 	}
 	for _, snippet := range requiredSnippets {
 		if !strings.Contains(sqlText, snippet) {

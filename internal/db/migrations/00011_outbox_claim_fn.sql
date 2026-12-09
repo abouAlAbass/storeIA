@@ -1,17 +1,23 @@
 -- +goose Up
--- +goose StatementBegin
--- Cross-tenant outbox claim function executed by the background OutboxWorker.
+-- Cross-tenant outbox claim policy & function executed by the background OutboxWorker.
 -- Because `outbox_events` enforces FORCE ROW LEVEL SECURITY, direct polling on the
--- application pool without `app.current_tenant_id` returns 0 rows. This SECURITY DEFINER
--- function (owned by the migration/privileged role) atomically claims due pending events
--- across tenants using FOR UPDATE SKIP LOCKED while keeping RLS enforced on all regular
--- application queries and subsequent tenant-scoped status updates.
+-- application pool without `app.current_tenant_id` returns 0 rows. Pairing a scoped
+-- worker RLS policy with `SET app.outbox_worker = 'on'` on the SECURITY DEFINER function
+-- allows atomic cross-tenant claiming using FOR UPDATE SKIP LOCKED even when migrations
+-- and the application pool run as a non-superuser NOBYPASSRLS role.
+DROP POLICY IF EXISTS outbox_events_worker_claim ON outbox_events;
+CREATE POLICY outbox_events_worker_claim ON outbox_events
+    FOR ALL
+    USING (current_setting('app.outbox_worker', true) = 'on')
+    WITH CHECK (current_setting('app.outbox_worker', true) = 'on');
+
+-- +goose StatementBegin
 CREATE OR REPLACE FUNCTION claim_pending_outbox_events(p_limit INT)
 RETURNS SETOF outbox_events
 LANGUAGE sql
 SECURITY DEFINER
 SET search_path = public, pg_temp
-SET row_security = off
+SET app.outbox_worker = 'on'
 AS $$
     WITH claimed AS (
         SELECT id
@@ -33,7 +39,8 @@ $$;
 -- +goose StatementEnd
 
 COMMENT ON FUNCTION claim_pending_outbox_events(INT) IS
-    'Atomically claims pending outbox_events across tenants using FOR UPDATE SKIP LOCKED under SECURITY DEFINER so the application pool does not require BYPASSRLS.';
+    'Atomically claims pending outbox_events across tenants using FOR UPDATE SKIP LOCKED with a function-scoped RLS worker setting so neither migrations nor the application pool require BYPASSRLS.';
 
 -- +goose Down
 DROP FUNCTION IF EXISTS claim_pending_outbox_events(INT);
+DROP POLICY IF EXISTS outbox_events_worker_claim ON outbox_events;
