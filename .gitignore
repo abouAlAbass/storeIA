@@ -3,6 +3,9 @@
 *.exe
 *.out
 
+# Local uploaded media (dev/staging)
+/uploads/
+
 # Environment secrets
 .env
 .env.local

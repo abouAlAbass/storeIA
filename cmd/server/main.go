@@ -231,17 +231,47 @@ func run(parentCtx context.Context) error {
 		Logger:    logger,
 	})
 
-	var r2Signer *storage.R2Signer
-	if signer, r2Err := storage.NewR2Signer(storage.R2Config{
-		AccountID:       cfg.R2.AccountID,
-		AccessKeyID:     cfg.R2.AccessKeyID,
-		SecretAccessKey: cfg.R2.SecretAccessKey,
-		Bucket:          cfg.R2.Bucket,
-		PublicBaseURL:   cfg.R2.PublicBaseURL,
-	}); r2Err == nil {
-		r2Signer = signer
-	} else if !errors.Is(r2Err, storage.ErrR2NotConfigured) {
-		return fmt.Errorf("initialize cloudflare r2 signer: %w", r2Err)
+	var (
+		uploadSigner   api.UploadSigner
+		receiptStorage api.ReceiptStorage
+		localStorage   *storage.LocalStorage
+	)
+	switch cfg.Storage.Driver {
+	case config.StorageDriverLocal:
+		ls, lsErr := storage.NewLocalStorage(storage.LocalStorageConfig{
+			BaseDir:       cfg.Storage.LocalDir,
+			PublicBaseURL: cfg.Storage.LocalPublicBaseURL,
+			SigningKey:    cfg.EncryptionKey,
+			Logger:        logger,
+		})
+		if lsErr != nil {
+			return fmt.Errorf("initialize local disk storage: %w", lsErr)
+		}
+		localStorage = ls
+		uploadSigner = ls
+		receiptStorage = ls
+		logger.Info("media storage initialized",
+			slog.String("driver", config.StorageDriverLocal),
+			slog.String("dir", cfg.Storage.LocalDir),
+			slog.String("public_base_url", cfg.Storage.LocalPublicBaseURL),
+		)
+	default:
+		if signer, r2Err := storage.NewR2Signer(storage.R2Config{
+			AccountID:       cfg.R2.AccountID,
+			AccessKeyID:     cfg.R2.AccessKeyID,
+			SecretAccessKey: cfg.R2.SecretAccessKey,
+			Bucket:          cfg.R2.Bucket,
+			PublicBaseURL:   cfg.R2.PublicBaseURL,
+		}); r2Err == nil {
+			uploadSigner = signer
+			receiptStorage = signer
+			logger.Info("media storage initialized",
+				slog.String("driver", config.StorageDriverR2),
+				slog.String("bucket", cfg.R2.Bucket),
+			)
+		} else if !errors.Is(r2Err, storage.ErrR2NotConfigured) {
+			return fmt.Errorf("initialize cloudflare r2 signer: %w", r2Err)
+		}
 	}
 
 	var cfPurger api.PageCachePurger
@@ -256,7 +286,7 @@ func run(parentCtx context.Context) error {
 
 	dashboardAPIHandler := api.NewDashboardHandler(api.DashboardHandlerConfig{
 		Store:       api.NewPGXDashboardStore(pool, secretCipher),
-		R2Signer:    r2Signer,
+		R2Signer:    uploadSigner,
 		CachePurger: cfPurger,
 		BaseDomain:  cfg.Server.BaseDomain,
 		Cookie:      cookieCfg,
@@ -289,7 +319,7 @@ func run(parentCtx context.Context) error {
 	billingHandler := api.NewBillingHandler(api.BillingHandlerConfig{
 		Store:    api.NewPGXBillingStore(pool),
 		Chargily: chargilyClient,
-		Storage:  r2Signer,
+		Storage:  receiptStorage,
 		Telegram: telegramClient,
 		BaseURL:  cfg.Server.BaseURL,
 		Logger:   logger,
@@ -316,6 +346,7 @@ func run(parentCtx context.Context) error {
 		dashboardAPIHandler:   dashboardAPIHandler,
 		dashboardSPAHandler:   dashboardSPAHandler,
 		billingHandler:        billingHandler,
+		localStorage:          localStorage,
 		storefrontHandler:     storefrontHandler,
 		publicOrdersHandler:   publicOrdersHandler,
 		trackingBeaconHandler: trackingBeaconHandler,
@@ -437,6 +468,7 @@ type routerDeps struct {
 	dashboardAPIHandler   *api.DashboardHandler
 	dashboardSPAHandler   *dashboard.Handler
 	billingHandler        *api.BillingHandler
+	localStorage          *storage.LocalStorage
 	storefrontHandler     *storefront.Handler
 	publicOrdersHandler   *api.PublicOrdersHandler
 	trackingBeaconHandler *api.TrackingBeaconHandler
@@ -469,6 +501,9 @@ func newRouter(logger *slog.Logger, deps ...routerDeps) http.Handler {
 	}
 	if d.billingHandler != nil {
 		d.billingHandler.MountWebhooks(r)
+	}
+	if d.localStorage != nil {
+		d.localStorage.Mount(r)
 	}
 
 	if d.dashboardSPAHandler != nil {

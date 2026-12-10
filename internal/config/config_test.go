@@ -123,4 +123,45 @@ func TestLoadFrom_ProductionFullValid(t *testing.T) {
 	if cfg.Chargily.Mode != "live" {
 		t.Errorf("expected live chargily mode, got %q", cfg.Chargily.Mode)
 	}
+	if cfg.Storage.Driver != StorageDriverR2 {
+		t.Errorf("expected production default storage driver %q, got %q", StorageDriverR2, cfg.Storage.Driver)
+	}
+}
+
+func TestLoadFrom_StagingDefaultsToLocalStorage(t *testing.T) {
+	hexKey := strings.Repeat("44", 32)
+	cfg, err := LoadFrom(mapLookup(map[string]string{
+		"APP_ENV":      "staging",
+		"APP_BASE_URL": "https://staging.domaine.dz",
+		"DATABASE_URL": "postgres://user:pass@db.internal:5432/storestore",
+		"ENCRYPTION_KEY": hexKey,
+	}))
+	if err != nil {
+		t.Fatalf("expected valid staging config without R2 vars, got: %v", err)
+	}
+	if cfg.Storage.Driver != StorageDriverLocal {
+		t.Errorf("expected staging storage driver %q, got %q", StorageDriverLocal, cfg.Storage.Driver)
+	}
+	if cfg.Storage.LocalDir != "./uploads" {
+		t.Errorf("expected default STORAGE_LOCAL_DIR ./uploads, got %q", cfg.Storage.LocalDir)
+	}
+	if cfg.Storage.LocalPublicBaseURL != "https://staging.domaine.dz" {
+		t.Errorf("expected default STORAGE_LOCAL_PUBLIC_BASE_URL https://staging.domaine.dz, got %q", cfg.Storage.LocalPublicBaseURL)
+	}
+}
+
+func TestLoadFrom_ExplicitR2DriverRequiresR2Credentials(t *testing.T) {
+	hexKey := strings.Repeat("55", 32)
+	_, err := LoadFrom(mapLookup(map[string]string{
+		"APP_ENV":        "staging",
+		"STORAGE_DRIVER": "r2",
+		"DATABASE_URL":   "postgres://user:pass@db.internal:5432/storestore",
+		"ENCRYPTION_KEY": hexKey,
+	}))
+	if err == nil {
+		t.Fatal("expected error when STORAGE_DRIVER=r2 without R2 credentials")
+	}
+	if !strings.Contains(err.Error(), "R2_ACCOUNT_ID") {
+		t.Errorf("expected error to mention R2_ACCOUNT_ID, got: %v", err)
+	}
 }

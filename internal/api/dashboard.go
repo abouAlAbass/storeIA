@@ -662,6 +662,11 @@ func scanDashboardOrder(row orderRowScanner) (DashboardOrderRecord, error) {
 	return rec, nil
 }
 
+// UploadSigner abstracts presigned PUT URL generation (Cloudflare R2 in production, local disk in staging/dev).
+type UploadSigner interface {
+	GeneratePresignedPutURL(req storage.PresignPutRequest) (storage.PresignedUpload, error)
+}
+
 // PageCachePurger abstracts targeted Cloudflare Edge cache invalidation on page publish.
 type PageCachePurger interface {
 	PurgePageCache(ctx context.Context, target storage.PageCacheTarget) error
@@ -670,7 +675,7 @@ type PageCachePurger interface {
 // DashboardHandlerConfig configures DashboardHandler.
 type DashboardHandlerConfig struct {
 	Store       DashboardStore
-	R2Signer    *storage.R2Signer
+	R2Signer    UploadSigner
 	CachePurger PageCachePurger
 	BaseDomain  string
 	Cookie      middleware.CookieConfig
@@ -680,7 +685,7 @@ type DashboardHandlerConfig struct {
 // DashboardHandler serves the authenticated Seller Dashboard REST API endpoints.
 type DashboardHandler struct {
 	store       DashboardStore
-	r2Signer    *storage.R2Signer
+	r2Signer    UploadSigner
 	cachePurger PageCachePurger
 	baseDomain  string
 	cookie      middleware.CookieConfig
@@ -764,7 +769,7 @@ func (h *DashboardHandler) HandlePresignUpload(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if h.r2Signer == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "cloudflare r2 storage is not configured"})
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "media storage is not configured"})
 		return
 	}
 

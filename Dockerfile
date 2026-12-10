@@ -68,6 +68,7 @@ COPY --from=storefront-css-builder /src/internal/storefront/assets ./internal/st
 # Generate Go code from .templ files and build fully static binary
 # (includes embedded internal/db/migrations/*.sql for automatic Postgres migrations)
 RUN templ generate && \
+    mkdir -p /out/uploads && \
     CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-$(go env GOARCH)} \
     go build -trimpath \
       -tags="netgo,osusergo" \
@@ -84,10 +85,12 @@ ENV APP_ENV=production \
     PORT=8080 \
     AUTO_MIGRATE=true \
     DB_CONNECT_TIMEOUT=30s \
+    STORAGE_LOCAL_DIR=/data/uploads \
     GOMEMLIMIT=48MiB \
     GOGC=50
 
 COPY --from=go-builder /out/server /server
+COPY --from=go-builder --chown=nonroot:nonroot /out/uploads /data/uploads
 
 EXPOSE 8080
 

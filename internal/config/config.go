@@ -20,6 +20,10 @@ const (
 	EnvStaging     = "staging"
 	EnvProduction  = "production"
 
+	StorageDriverAuto  = "auto"
+	StorageDriverLocal = "local"
+	StorageDriverR2    = "r2"
+
 	// MaxAllowedDBConns enforces the low-memory backend ceiling for the pgx pool.
 	MaxAllowedDBConns int32 = 20
 
@@ -32,6 +36,7 @@ type Config struct {
 	Server        ServerConfig
 	DB            DBConfig
 	Auth          AuthConfig
+	Storage       StorageConfig
 	R2            R2Config
 	Cloudflare    CloudflareConfig
 	Gemini        GeminiConfig
@@ -69,6 +74,14 @@ type DBConfig struct {
 	MaxConnIdleTime time.Duration
 	ConnectTimeout  time.Duration
 	AutoMigrate     bool
+}
+
+// StorageConfig selects between server-local disk storage (default in development/staging)
+// and Cloudflare R2 object storage (default in production).
+type StorageConfig struct {
+	Driver             string
+	LocalDir           string
+	LocalPublicBaseURL string
 }
 
 // R2Config holds Cloudflare R2 object storage credentials and endpoints.
@@ -129,11 +142,28 @@ func LoadFrom(lookup LookupFunc) (Config, error) {
 	}
 	isProd := env == EnvProduction
 
+	rawStorageDriver := strings.ToLower(r.stringDefault("STORAGE_DRIVER", StorageDriverAuto))
+	storageDriver := rawStorageDriver
+	switch rawStorageDriver {
+	case StorageDriverAuto:
+		if isProd {
+			storageDriver = StorageDriverR2
+		} else {
+			storageDriver = StorageDriverLocal
+		}
+	case StorageDriverLocal, StorageDriverR2:
+	default:
+		errs = append(errs, fmt.Errorf("STORAGE_DRIVER must be one of %q, %q, %q", StorageDriverAuto, StorageDriverLocal, StorageDriverR2))
+	}
+	requireR2 := storageDriver == StorageDriverR2
+
+	baseURL := r.stringDefault("APP_BASE_URL", "http://localhost:8080")
+
 	cfg := Config{
 		Server: ServerConfig{
 			Env:             env,
 			Port:            r.intDefault("PORT", 8080),
-			BaseURL:         r.stringDefault("APP_BASE_URL", "http://localhost:8080"),
+			BaseURL:         baseURL,
 			BaseDomain:      strings.ToLower(r.stringDefault("APP_BASE_DOMAIN", "")),
 			LogLevel:        strings.ToLower(r.stringDefault("LOG_LEVEL", "info")),
 			ReadTimeout:     r.durationDefault("HTTP_READ_TIMEOUT", 10*time.Second),
@@ -154,12 +184,17 @@ func LoadFrom(lookup LookupFunc) (Config, error) {
 			ConnectTimeout:  r.durationDefault("DB_CONNECT_TIMEOUT", 30*time.Second),
 			AutoMigrate:     r.boolDefault("AUTO_MIGRATE", true),
 		},
+		Storage: StorageConfig{
+			Driver:             storageDriver,
+			LocalDir:           r.stringDefault("STORAGE_LOCAL_DIR", "./uploads"),
+			LocalPublicBaseURL: r.stringDefault("STORAGE_LOCAL_PUBLIC_BASE_URL", baseURL),
+		},
 		R2: R2Config{
-			AccountID:       r.stringMaybeRequired("R2_ACCOUNT_ID", isProd),
-			AccessKeyID:     r.stringMaybeRequired("R2_ACCESS_KEY_ID", isProd),
-			SecretAccessKey: r.stringMaybeRequired("R2_SECRET_ACCESS_KEY", isProd),
-			Bucket:          r.stringMaybeRequired("R2_BUCKET", isProd),
-			PublicBaseURL:   r.stringMaybeRequired("R2_PUBLIC_BASE_URL", isProd),
+			AccountID:       r.stringMaybeRequired("R2_ACCOUNT_ID", requireR2),
+			AccessKeyID:     r.stringMaybeRequired("R2_ACCESS_KEY_ID", requireR2),
+			SecretAccessKey: r.stringMaybeRequired("R2_SECRET_ACCESS_KEY", requireR2),
+			Bucket:          r.stringMaybeRequired("R2_BUCKET", requireR2),
+			PublicBaseURL:   r.stringMaybeRequired("R2_PUBLIC_BASE_URL", requireR2),
 		},
 		Cloudflare: CloudflareConfig{
 			APIToken:           r.stringMaybeRequired("CLOUDFLARE_API_TOKEN", isProd),
@@ -291,6 +326,18 @@ func validateConfig(cfg *Config, errs *[]error) {
 	}
 	if cfg.DB.ConnectTimeout <= 0 {
 		*errs = append(*errs, fmt.Errorf("DB_CONNECT_TIMEOUT must be positive"))
+	}
+
+	// Storage validation
+	if cfg.Storage.Driver == StorageDriverLocal {
+		if strings.TrimSpace(cfg.Storage.LocalDir) == "" {
+			*errs = append(*errs, fmt.Errorf("STORAGE_LOCAL_DIR must not be empty when STORAGE_DRIVER=local"))
+		}
+		if cfg.Storage.LocalPublicBaseURL != "" {
+			if err := validateHTTPURL("STORAGE_LOCAL_PUBLIC_BASE_URL", cfg.Storage.LocalPublicBaseURL); err != nil {
+				*errs = append(*errs, err)
+			}
+		}
 	}
 
 	// R2 validation
