@@ -41,6 +41,7 @@ const (
 
 	contextCacheDisplayName = "storestore-sdui-cod-fewshot-v1"
 	cacheRefreshBuffer      = 5 * time.Minute
+	cacheRetryBackoff       = 15 * time.Minute
 	maxGeminiResponseBytes  = 512 << 10 // 512 KiB
 	maxProductNameLen       = 140
 	maxProductDescLen       = 2000
@@ -120,9 +121,10 @@ type Generator struct {
 	logger              *slog.Logger
 	now                 func() time.Time
 
-	cacheMu        sync.Mutex
-	cachedName     string
-	cacheExpiresAt time.Time
+	cacheMu         sync.Mutex
+	cachedName      string
+	cacheExpiresAt  time.Time
+	cacheRetryAfter time.Time
 }
 
 // NewGenerator constructs a Gemini 2.5 Flash SDUI page generator.
@@ -335,6 +337,9 @@ func (g *Generator) getOrCreateContextCache(ctx context.Context) (string, error)
 	if g.cachedName != "" && g.now().Add(cacheRefreshBuffer).Before(g.cacheExpiresAt) {
 		return g.cachedName, nil
 	}
+	if !g.cacheRetryAfter.IsZero() && g.now().Before(g.cacheRetryAfter) {
+		return "", nil
+	}
 
 	ttlSeconds := int(g.cacheTTL.Seconds())
 	if ttlSeconds < 60 {
@@ -379,6 +384,9 @@ func (g *Generator) getOrCreateContextCache(ctx context.Context) (string, error)
 	}
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusForbidden {
+			g.cacheRetryAfter = g.now().Add(cacheRetryBackoff)
+		}
 		return "", &geminiHTTPError{
 			StatusCode: resp.StatusCode,
 			Body:       truncateForLog(body, 256),
@@ -644,11 +652,11 @@ type geminiSchema struct {
 	MaxItems    *int                     `json:"maxItems,omitempty"`
 }
 
-func float64Ptr(v float64) *float64 { return &v }
-func intPtr(v int) *int             { return &v }
-
-// SDUIResponseSchema returns the strict Gemini Structured Outputs schema
-// mapped 1-to-1 to internal/sdui/schema.go (PageSchema and its 6 MVP blocks).
+// SDUIResponseSchema returns the Gemini Structured Outputs schema mapped to
+// internal/sdui/schema.go (PageSchema and its 6 MVP blocks).
+// Numeric/array cardinality bounds (minimum/maximum/minItems/maxItems) are
+// intentionally omitted here to stay within Gemini's constrained-decoding FSM
+// state limit; sdui.ParseAndValidate enforces all bounds authoritatively.
 func SDUIResponseSchema() *geminiSchema {
 	heroBlockSchema := &geminiSchema{
 		Type: "OBJECT",
@@ -663,10 +671,10 @@ func SDUIResponseSchema() *geminiSchema {
 					"subheadline":          {Type: "STRING"},
 					"image_url":            {Type: "STRING"},
 					"image_alt":            {Type: "STRING"},
-					"price_dzd":            {Type: "INTEGER", Minimum: float64Ptr(0)},
-					"compare_at_price_dzd": {Type: "INTEGER", Minimum: float64Ptr(0)},
+					"price_dzd":            {Type: "INTEGER"},
+					"compare_at_price_dzd": {Type: "INTEGER"},
 					"cta_label":            {Type: "STRING"},
-					"cta_target":           {Type: "STRING", Enum: []string{sdui.DefaultCODAnchor}},
+					"cta_target":           {Type: "STRING"},
 				},
 				Required: []string{"headline", "image_url", "price_dzd", "cta_label", "cta_target"},
 			},
@@ -685,9 +693,7 @@ func SDUIResponseSchema() *geminiSchema {
 					"title":    {Type: "STRING"},
 					"subtitle": {Type: "STRING"},
 					"items": {
-						Type:     "ARRAY",
-						MinItems: intPtr(1),
-						MaxItems: intPtr(8),
+						Type: "ARRAY",
 						Items: &geminiSchema{
 							Type: "OBJECT",
 							Properties: map[string]*geminiSchema{
@@ -716,17 +722,15 @@ func SDUIResponseSchema() *geminiSchema {
 					"title":    {Type: "STRING"},
 					"subtitle": {Type: "STRING"},
 					"packs": {
-						Type:     "ARRAY",
-						MinItems: intPtr(1),
-						MaxItems: intPtr(6),
+						Type: "ARRAY",
 						Items: &geminiSchema{
 							Type: "OBJECT",
 							Properties: map[string]*geminiSchema{
 								"id":                   {Type: "STRING"},
 								"label":                {Type: "STRING"},
-								"quantity":             {Type: "INTEGER", Minimum: float64Ptr(1), Maximum: float64Ptr(100)},
-								"price_dzd":            {Type: "INTEGER", Minimum: float64Ptr(0)},
-								"compare_at_price_dzd": {Type: "INTEGER", Minimum: float64Ptr(0)},
+								"quantity":             {Type: "INTEGER"},
+								"price_dzd":            {Type: "INTEGER"},
+								"compare_at_price_dzd": {Type: "INTEGER"},
 								"badge":                {Type: "STRING"},
 								"free_shipping":        {Type: "BOOLEAN"},
 								"is_default":           {Type: "BOOLEAN"},
@@ -750,18 +754,16 @@ func SDUIResponseSchema() *geminiSchema {
 				Type: "OBJECT",
 				Properties: map[string]*geminiSchema{
 					"title":          {Type: "STRING"},
-					"average_rating": {Type: "NUMBER", Minimum: float64Ptr(0), Maximum: float64Ptr(5)},
-					"total_reviews":  {Type: "INTEGER", Minimum: float64Ptr(0)},
+					"average_rating": {Type: "NUMBER"},
+					"total_reviews":  {Type: "INTEGER"},
 					"items": {
-						Type:     "ARRAY",
-						MinItems: intPtr(1),
-						MaxItems: intPtr(12),
+						Type: "ARRAY",
 						Items: &geminiSchema{
 							Type: "OBJECT",
 							Properties: map[string]*geminiSchema{
 								"author":   {Type: "STRING"},
 								"wilaya":   {Type: "STRING"},
-								"rating":   {Type: "INTEGER", Minimum: float64Ptr(1), Maximum: float64Ptr(5)},
+								"rating":   {Type: "INTEGER"},
 								"comment":  {Type: "STRING"},
 								"verified": {Type: "BOOLEAN"},
 							},
@@ -783,16 +785,16 @@ func SDUIResponseSchema() *geminiSchema {
 			"props": {
 				Type: "OBJECT",
 				Properties: map[string]*geminiSchema{
-					"anchor_id":        {Type: "STRING", Enum: []string{"cod-form"}},
+					"anchor_id":        {Type: "STRING"},
 					"title":            {Type: "STRING"},
 					"subtitle":         {Type: "STRING"},
 					"submit_label":     {Type: "STRING"},
-					"unit_price_dzd":   {Type: "INTEGER", Minimum: float64Ptr(0)},
-					"variants":         {Type: "ARRAY", Items: &geminiSchema{Type: "STRING"}, MaxItems: intPtr(12)},
+					"unit_price_dzd":   {Type: "INTEGER"},
+					"variants":         {Type: "ARRAY", Items: &geminiSchema{Type: "STRING"}},
 					"enable_stop_desk": {Type: "BOOLEAN"},
 					"show_quantity":    {Type: "BOOLEAN"},
 					"reassurance_text": {Type: "STRING"},
-					"action_url":       {Type: "STRING", Enum: []string{sdui.DefaultCODActionURL}},
+					"action_url":       {Type: "STRING"},
 				},
 				Required: []string{"anchor_id", "title", "submit_label", "unit_price_dzd", "enable_stop_desk", "show_quantity", "action_url"},
 			},
@@ -809,9 +811,9 @@ func SDUIResponseSchema() *geminiSchema {
 				Type: "OBJECT",
 				Properties: map[string]*geminiSchema{
 					"label":     {Type: "STRING"},
-					"price_dzd": {Type: "INTEGER", Minimum: float64Ptr(0)},
+					"price_dzd": {Type: "INTEGER"},
 					"subtext":   {Type: "STRING"},
-					"target":    {Type: "STRING", Enum: []string{sdui.DefaultCODAnchor}},
+					"target":    {Type: "STRING"},
 				},
 				Required: []string{"label", "price_dzd", "target"},
 			},
@@ -822,18 +824,14 @@ func SDUIResponseSchema() *geminiSchema {
 	return &geminiSchema{
 		Type: "OBJECT",
 		Properties: map[string]*geminiSchema{
-			"schema_version": {
-				Type:    "INTEGER",
-				Minimum: float64Ptr(sdui.CurrentSchemaVersion),
-				Maximum: float64Ptr(sdui.CurrentSchemaVersion),
-			},
-			"locale":   {Type: "STRING", Enum: []string{"ar", "fr"}},
-			"currency": {Type: "STRING", Enum: []string{sdui.DefaultCurrency}},
+			"schema_version": {Type: "INTEGER"},
+			"locale":         {Type: "STRING", Enum: []string{"ar", "fr"}},
+			"currency":       {Type: "STRING"},
 			"theme": {
 				Type: "OBJECT",
 				Properties: map[string]*geminiSchema{
-					"brand_primary": {Type: "STRING", Description: "Hex color #RRGGBB"},
-					"brand_surface": {Type: "STRING", Description: "Hex color #RRGGBB"},
+					"brand_primary": {Type: "STRING"},
+					"brand_surface": {Type: "STRING"},
 				},
 				Required: []string{"brand_primary", "brand_surface"},
 			},
@@ -847,9 +845,7 @@ func SDUIResponseSchema() *geminiSchema {
 				Required: []string{"title", "description"},
 			},
 			"blocks": {
-				Type:     "ARRAY",
-				MinItems: intPtr(1),
-				MaxItems: intPtr(sdui.MaxBlocksPerPage),
+				Type: "ARRAY",
 				Items: &geminiSchema{
 					AnyOf: []*geminiSchema{
 						heroBlockSchema,

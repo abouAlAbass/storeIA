@@ -295,3 +295,60 @@ func TestGeneratePageNotConfiguredAndTimeout(t *testing.T) {
 		t.Fatalf("expected ErrTimeout, got %v", err)
 	}
 }
+
+func TestContextCacheBackoffOn429(t *testing.T) {
+	frenchExample := FewShotExamples()[0].Model
+	var cacheCalls atomic.Int32
+	var generateCalls atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1beta/cachedContents":
+			cacheCalls.Add(1)
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":{"code":429,"message":"limit=0","status":"RESOURCE_EXHAUSTED"}}`))
+		case "/v1beta/models/gemini-2.5-flash:generateContent":
+			generateCalls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"candidates": []map[string]any{
+					{
+						"content": map[string]any{
+							"role":  "model",
+							"parts": []map[string]string{{"text": frenchExample}},
+						},
+					},
+				},
+			})
+		}
+	}))
+	defer srv.Close()
+
+	gen := NewGenerator(GeneratorConfig{
+		APIKey:  "test-gemini-key",
+		BaseURL: srv.URL,
+		Timeout: 5 * time.Second,
+		Logger:  slog.New(slog.NewJSONHandler(io.Discard, nil)),
+	})
+
+	for i := 0; i < 2; i++ {
+		res, err := gen.GeneratePage(context.Background(), GeneratePageInput{
+			ProductName: "Écouteurs Pro ANC",
+			PriceDZD:    4500,
+			Language:    LangFrench,
+		})
+		if err != nil {
+			t.Fatalf("call %d failed: %v", i+1, err)
+		}
+		if res.CachedPromptUsed {
+			t.Errorf("call %d expected CachedPromptUsed=false", i+1)
+		}
+	}
+
+	if cacheCalls.Load() != 1 {
+		t.Errorf("expected 1 context cache attempt before backoff, got %d", cacheCalls.Load())
+	}
+	if generateCalls.Load() != 2 {
+		t.Errorf("expected 2 generateContent calls, got %d", generateCalls.Load())
+	}
+}
