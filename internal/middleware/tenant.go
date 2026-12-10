@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -394,6 +395,21 @@ type TenantMiddlewareConfig struct {
 // caches the result in a 25 MiB bounded LRU cache, rejects reserved subdomains,
 // and injects TenantInfo into the request context.
 func TenantMiddleware(cfg TenantMiddlewareConfig) func(http.Handler) http.Handler {
+	return tenantMiddlewareWithExtractor(cfg, func(r *http.Request) (string, error) {
+		return ExtractSubdomain(r.Host, cfg.BaseDomain)
+	})
+}
+
+// TenantFromSlugMiddleware resolves the tenant from the {slug} chi URL parameter
+// (e.g. /s/piassa on a single-domain deployment), reusing the same validation,
+// 25 MiB LRU cache, and status checks as TenantMiddleware.
+func TenantFromSlugMiddleware(cfg TenantMiddlewareConfig) func(http.Handler) http.Handler {
+	return tenantMiddlewareWithExtractor(cfg, func(r *http.Request) (string, error) {
+		return ValidateSubdomain(chi.URLParam(r, "slug"))
+	})
+}
+
+func tenantMiddlewareWithExtractor(cfg TenantMiddlewareConfig, extract func(*http.Request) (string, error)) func(http.Handler) http.Handler {
 	cache := cfg.Cache
 	if cache == nil {
 		cache = NewTenantLRUCache(MaxTenantCacheBytes, DefaultTenantCacheTTL)
@@ -405,10 +421,11 @@ func TenantMiddleware(cfg TenantMiddlewareConfig) func(http.Handler) http.Handle
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			sub, err := ExtractSubdomain(r.Host, cfg.BaseDomain)
+			sub, err := extract(r)
 			if err != nil {
 				logger.WarnContext(r.Context(), "rejected tenant host",
 					slog.String("host", r.Host),
+					slog.String("path", r.URL.Path),
 					slog.String("error", err.Error()),
 				)
 				if errors.Is(err, ErrReservedSubdomain) {

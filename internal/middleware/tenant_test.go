@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/go-chi/chi/v5"
 )
 
 type stubTenantResolver struct {
@@ -213,5 +215,68 @@ func TestTenantMiddleware_ResolvesCachesAndRejects(t *testing.T) {
 
 	if recSusp.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for suspended tenant, got %d", recSusp.Code)
+	}
+}
+
+func TestTenantFromSlugMiddleware(t *testing.T) {
+	resolver := &stubTenantResolver{
+		tenants: map[string]TenantInfo{
+			"piassa": {
+				TenantID: "tenant-piassa",
+				Slug:     "piassa",
+				Status:   "active",
+			},
+		},
+	}
+
+	r := chi.NewRouter()
+	r.Route("/s/{slug}", func(pub chi.Router) {
+		pub.Use(TenantFromSlugMiddleware(TenantMiddlewareConfig{
+			Resolver: resolver,
+			Cache:    NewTenantLRUCache(MaxTenantCacheBytes, time.Minute),
+			Logger:   slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		}))
+		pub.Get("/", func(w http.ResponseWriter, r *http.Request) {
+			info, ok := TenantFromContext(r.Context())
+			if !ok {
+				t.Errorf("expected tenant in context")
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(info.TenantID))
+		})
+	})
+
+	// Both /s/piassa and /s/piassa/ must resolve the tenant on a single domain host.
+	for _, path := range []string{"/s/piassa", "/s/piassa/"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Host = "store.itkan.tech"
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || rec.Body.String() != "tenant-piassa" {
+			t.Fatalf("path %s: expected 200 tenant-piassa, got %d %q", path, rec.Code, rec.Body.String())
+		}
+	}
+	if resolver.calls.Load() != 1 {
+		t.Fatalf("expected 1 resolver call with LRU cache hit on second request, got %d", resolver.calls.Load())
+	}
+
+	// Reserved slug must return 403.
+	reqRes := httptest.NewRequest(http.MethodGet, "/s/admin", nil)
+	reqRes.Host = "store.itkan.tech"
+	recRes := httptest.NewRecorder()
+	r.ServeHTTP(recRes, reqRes)
+	if recRes.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for reserved slug, got %d", recRes.Code)
+	}
+
+	// Unknown slug must return 404.
+	reqMissing := httptest.NewRequest(http.MethodGet, "/s/unknown-shop", nil)
+	reqMissing.Host = "store.itkan.tech"
+	recMissing := httptest.NewRecorder()
+	r.ServeHTTP(recMissing, reqMissing)
+	if recMissing.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown slug, got %d", recMissing.Code)
 	}
 }

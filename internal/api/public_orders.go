@@ -701,6 +701,9 @@ func (h *PublicOrdersHandler) HandleCreateOrder(w http.ResponseWriter, r *http.R
 	}
 
 	thankYouURL := "/orders/" + url.PathEscape(created.OrderNumber) + "/thank-you"
+	if slug := strings.TrimSpace(chi.URLParam(r, "slug")); slug != "" {
+		thankYouURL = "/s/" + url.PathEscape(slug) + thankYouURL
+	}
 	wilayaName := wilaya.NameAR
 	if storeCtx.Locale == "fr" {
 		wilayaName = wilaya.NameFR

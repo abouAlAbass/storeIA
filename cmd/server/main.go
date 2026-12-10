@@ -151,11 +151,18 @@ func run(parentCtx context.Context) error {
 	cookieCfg.Secure = cfg.Auth.CookieSecure
 	authHandler := api.NewAuthHandler(api.NewPGXAuthStore(pool), jwtMgr, cookieCfg, logger)
 
+	tenantResolver := appmw.NewPGXTenantResolver(pool)
+	tenantCache := appmw.NewTenantLRUCache(appmw.MaxTenantCacheBytes, appmw.DefaultTenantCacheTTL)
 	tenantMW := appmw.TenantMiddleware(appmw.TenantMiddlewareConfig{
 		BaseDomain: cfg.Server.BaseDomain,
-		Resolver:   appmw.NewPGXTenantResolver(pool),
-		Cache:      appmw.NewTenantLRUCache(appmw.MaxTenantCacheBytes, appmw.DefaultTenantCacheTTL),
+		Resolver:   tenantResolver,
+		Cache:      tenantCache,
 		Logger:     logger,
+	})
+	tenantSlugMW := appmw.TenantFromSlugMiddleware(appmw.TenantMiddlewareConfig{
+		Resolver: tenantResolver,
+		Cache:    tenantCache,
+		Logger:   logger,
 	})
 	authMW := appmw.RequireAuth(jwtMgr, cookieCfg.Name, logger)
 	storefrontHandler := storefront.NewHandler(storefront.HandlerConfig{
@@ -353,6 +360,7 @@ func run(parentCtx context.Context) error {
 		ordersExportHandler:   ordersExportHandler,
 		aiGenerateHandler:     aiGenerateHandler,
 		tenantMiddleware:      tenantMW,
+		tenantSlugMiddleware:  tenantSlugMW,
 		authMiddleware:        authMW,
 	})
 
@@ -475,6 +483,7 @@ type routerDeps struct {
 	ordersExportHandler   *integrations.OrdersCSVExportHandler
 	aiGenerateHandler     *api.AIGenerateHandler
 	tenantMiddleware      func(http.Handler) http.Handler
+	tenantSlugMiddleware  func(http.Handler) http.Handler
 	authMiddleware        func(http.Handler) http.Handler
 }
 
@@ -540,6 +549,20 @@ func newRouter(logger *slog.Logger, deps ...routerDeps) http.Handler {
 				pr.Use(d.authMiddleware)
 			}
 			d.storefrontHandler.MountPreview(pr)
+		})
+
+		// Single-domain path-based storefront (/s/{slug}), tracking beacon (/s/{slug}/e) & public COD orders (/s/{slug}/api/public/orders).
+		r.Route("/s/{slug}", func(slugPub chi.Router) {
+			if d.tenantSlugMiddleware != nil {
+				slugPub.Use(d.tenantSlugMiddleware)
+			}
+			d.storefrontHandler.MountPublic(slugPub)
+			if d.publicOrdersHandler != nil {
+				d.publicOrdersHandler.Mount(slugPub)
+			}
+			if d.trackingBeaconHandler != nil {
+				d.trackingBeaconHandler.Mount(slugPub)
+			}
 		})
 
 		// Public SSR storefront, tracking beacon (POST /e) & public COD orders API (tenant resolved from Host subdomain).

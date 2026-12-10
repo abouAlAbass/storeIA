@@ -160,9 +160,12 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                Sous-domaine de la boutique
+                Identifiant (slug) de la boutique
               </label>
               <div className="flex rounded-xl border border-slate-300 focus-within:border-slate-900 overflow-hidden">
+                <span className="inline-flex items-center bg-slate-50 px-3 text-xs text-slate-500 border-e border-slate-200 whitespace-nowrap">
+                  {window.location.host}/s/
+                </span>
                 <input
                   type="text"
                   required
@@ -171,9 +174,6 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
                   placeholder="ma-boutique"
                   className="w-full min-h-11 px-3 text-sm focus:outline-none"
                 />
-                <span className="inline-flex items-center bg-slate-50 px-3 text-xs text-slate-500 border-s border-slate-200">
-                  .storestore.dz
-                </span>
               </div>
             </div>
 

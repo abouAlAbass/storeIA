@@ -6,6 +6,7 @@ import {
   LogOut,
   Store,
   Loader2,
+  ExternalLink,
 } from 'lucide-react';
 import { api, ApiError } from './lib/api';
 import { createDefaultPageSchema } from './lib/defaultSchema';
@@ -112,9 +113,17 @@ export function App() {
             <div className="min-w-0">
               <div className="text-sm font-bold text-slate-900 truncate">{storeName}</div>
               {session.subdomain && (
-                <div className="text-[11px] text-slate-500 truncate">
-                  {session.subdomain}.storestore.dz
-                </div>
+                <a
+                  href={`/s/${session.subdomain}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-slate-900 truncate"
+                >
+                  <span className="truncate">
+                    {window.location.host}/s/{session.subdomain}
+                  </span>
+                  <ExternalLink className="h-3 w-3 shrink-0" />
+                </a>
               )}
             </div>
           </div>

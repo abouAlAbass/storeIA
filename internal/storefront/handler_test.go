@@ -377,7 +377,8 @@ func TestStorefrontAssetsAndAlpineSizeLimit(t *testing.T) {
 	jsStr := string(js)
 	for _, want := range []string{
 		"crypto.randomUUID",
-		"navigator.sendBeacon('/e'",
+		"getSlugPrefix() + '/e'",
+		"navigator.sendBeacon(beaconUrl",
 		"'PageView'",
 		"'ViewContent'",
 		"'Purchase'",

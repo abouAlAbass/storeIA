@@ -52,6 +52,11 @@
     return !!document.querySelector('[data-cod-form][data-preview="true"]');
   }
 
+  function getSlugPrefix() {
+    var m = (window.location.pathname || '').match(/^(\/s\/[^\/]+)/);
+    return m ? m[1] : '';
+  }
+
   function sendBeaconEvent(eventName, eventId, extra) {
     var ids = readTrackingIds();
     var body = {
@@ -68,10 +73,11 @@
       if (extra.value_dzd > 0) body.value_dzd = extra.value_dzd;
     }
     var raw = JSON.stringify(body);
+    var beaconUrl = getSlugPrefix() + '/e';
     if (navigator.sendBeacon) {
-      navigator.sendBeacon('/e', new Blob([raw], { type: 'application/json' }));
+      navigator.sendBeacon(beaconUrl, new Blob([raw], { type: 'application/json' }));
     } else if (window.fetch) {
-      fetch('/e', {
+      fetch(beaconUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: raw,
@@ -135,7 +141,14 @@
         currency: cfg.currency || 'DZD',
         unitPrice: Number(cfg.unitPrice || 0),
         isPreview: !!cfg.isPreview,
-        actionUrl: cfg.actionUrl || '/api/public/orders',
+        actionUrl: (function () {
+          var url = cfg.actionUrl || '/api/public/orders';
+          var prefix = getSlugPrefix();
+          if (prefix && url.indexOf('/') === 0 && url.indexOf(prefix + '/') !== 0) {
+            return prefix + url;
+          }
+          return url;
+        })(),
         geoUrl: cfg.geoUrl || '/data/dz-geo-v1.json',
 
         selectedPackId: '',
